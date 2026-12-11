@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
-/** Alpha 4: presentation-only overlay, using native language, vocabulary and learned color. */
+/** Alpha 5: presentation-only overlay, using native language, vocabulary and learned color. */
 final class PhraseHighlights {
     private final Map<TextView, Rendered> visible = new WeakHashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -69,7 +69,9 @@ final class PhraseHighlights {
         languageProvider = field(env, "public");
         readerState = field(readerHolder, "val");
         readerColors = field(state, "package");
-        learnedColor = field(palette, "super");
+        // bg9.updateDrawState: Lag9.Learnt uses om8.continue when unselected.
+        // om8.super belongs to Lag9.Recommendation.
+        learnedColor = field(palette, "continue");
         words = field(repoType, "null");
         changedText = field(change, "var");
         language = dm.getDeclaredMethod("transient");
@@ -110,7 +112,7 @@ final class PhraseHighlights {
                     if (!param.hasThrowable()) p.queueRefresh();
                 }
             }));
-            XposedBridge.log("[SmartBookPhrase] Alpha 4 phrase highlighting hooks installed");
+            XposedBridge.log("[SmartBookPhrase] Alpha 5 phrase highlighting hooks installed");
         } catch (Throwable t) {
             for (int i = hooks.size() - 1; i >= 0; i--)
                 try { hooks.get(i).unhook(); } catch (Throwable ignored) {}

@@ -1,0 +1,5 @@
+# Alpha 5 — correct learned phrase color
+
+Device evidence: Alpha 4 displays a complete learned phrase in the recommendation color (purple), and removing learned status removes that color. Existing single-word learned text is green. No broader runtime validation is implied.
+
+Rechecked original classes3.dex SHA-256 d8fc523b4a6257822c75c8fa86c2947c6dc216e313b3cdc09fe61e4a70e9e0c3. In Lag9.<clinit>, native enum field `native` corresponds to Recommendation and field `tailrec` corresponds to Learnt. In bg9.updateDrawState (code item 0x2e17e0), Recommendation reads om8.super at code unit 0x76; Learnt reads om8.abstract when selected and om8.continue at 0x87 when unselected. The palette constructor initializes om8.continue at 0x57 via mq5.yield. Alpha 4 incorrectly used om8.super. Alpha 5 reads om8.continue for the overlay. It deliberately does not change matching, storage, span ordering, or selection styling. Verify normal learned color, custom color changes, and removal. Selected-state styling remains a separate possible follow-up.
