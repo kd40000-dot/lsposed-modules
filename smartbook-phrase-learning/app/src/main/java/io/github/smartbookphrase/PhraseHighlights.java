@@ -1,0 +1,201 @@
+package io.github.smartbookphrase;
+
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Spannable;
+import android.text.Spanned;
+import android.text.TextPaint;
+import android.text.style.CharacterStyle;
+import android.text.style.UpdateAppearance;
+import android.widget.TextView;
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+
+/** Alpha 4: presentation-only overlay, using native language, vocabulary and learned color. */
+final class PhraseHighlights {
+    private final Map<TextView, Rendered> visible = new WeakHashMap<>();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean refreshQueued = new AtomicBoolean();
+    private final AtomicInteger diagnostics = new AtomicInteger();
+    private final Field holder, readerText, environment, repository, languageProvider,
+            readerState, readerColors, learnedColor, words, changedText;
+    private final Method language, learnedState;
+    private final Class<?> repoType;
+
+    private static final class Rendered {
+        final WeakReference<CharSequence> text;
+        final WeakReference<Object> repo, colors;
+        final Object language;
+        Rendered(CharSequence text, Object repo, Object colors, Object language) {
+            this.text = new WeakReference<>(text);
+            this.repo = new WeakReference<>(repo);
+            this.colors = new WeakReference<>(colors);
+            this.language = language;
+        }
+    }
+
+    // Only our own spans are removed. A draw-only span leaves all native
+    // ClickableSpans, selection offsets, book data and other styling intact.
+    private static final class LearnedPhraseSpan extends CharacterStyle implements UpdateAppearance {
+        private final int color;
+        LearnedPhraseSpan(int color) { this.color = color; }
+        @Override public void updateDrawState(TextPaint paint) { paint.setColor(color); }
+    }
+
+    private PhraseHighlights(ClassLoader loader) throws Exception {
+        Class<?> render = Class.forName("bn8", false, loader);
+        Class<?> readerHolder = Class.forName("cn8", false, loader);
+        Class<?> env = Class.forName("eg9", false, loader);
+        Class<?> dm = Class.forName("dm1", false, loader);
+        Class<?> lang = Class.forName("gb3", false, loader);
+        Class<?> state = Class.forName("kf9", false, loader);
+        Class<?> palette = Class.forName("om8", false, loader);
+        Class<?> change = Class.forName("p86", false, loader);
+        repoType = Class.forName("x86", false, loader);
+        holder = field(render, "return");
+        readerText = field(readerHolder, "class");
+        environment = field(readerHolder, "goto");
+        repository = field(env, "instanceof");
+        languageProvider = field(env, "public");
+        readerState = field(readerHolder, "val");
+        readerColors = field(state, "package");
+        learnedColor = field(palette, "super");
+        words = field(repoType, "null");
+        changedText = field(change, "var");
+        language = dm.getDeclaredMethod("transient");
+        language.setAccessible(true);
+        learnedState = repoType.getDeclaredMethod("extends", lang, String.class);
+        learnedState.setAccessible(true);
+        if (holder.getType() != readerHolder ||
+                !TextView.class.isAssignableFrom(readerText.getType()) ||
+                environment.getType() != env || languageProvider.getType() != dm ||
+                readerState.getType() != state || readerColors.getType() != palette ||
+                learnedColor.getType() != int.class || !Map.class.isAssignableFrom(words.getType()) ||
+                changedText.getType() != String.class || language.getReturnType() != lang ||
+                learnedState.getReturnType() != Boolean.class)
+            throw new IllegalStateException("Highlight signatures changed");
+    }
+
+    static void install(ClassLoader loader) {
+        List<XC_MethodHook.Unhook> hooks = new ArrayList<>();
+        try {
+            PhraseHighlights p = new PhraseHighlights(loader);
+            Class<?> render = Class.forName("bn8", false, loader);
+            Class<?> change = Class.forName("p86", false, loader);
+            hooks.add(XposedBridge.hookMethod(render.getDeclaredMethod("invokeSuspend", Object.class), new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (!param.hasThrowable()) p.onRender(param.thisObject);
+                }
+            }));
+            hooks.add(XposedBridge.hookMethod(change.getDeclaredMethod("invokeSuspend", Object.class), new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.hasThrowable()) return;
+                    try {
+                        if (PhrasePolicy.isPhrase((String) p.changedText.get(param.thisObject))) p.queueRefresh();
+                    } catch (Throwable t) { p.diag("Learned refresh inspection failed: " + t.getClass().getSimpleName()); }
+                }
+            }));
+            hooks.add(XposedBridge.hookMethod(p.repoType.getDeclaredMethod("transient", boolean.class), new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (!param.hasThrowable()) p.queueRefresh();
+                }
+            }));
+            XposedBridge.log("[SmartBookPhrase] Alpha 4 phrase highlighting hooks installed");
+        } catch (Throwable t) {
+            for (int i = hooks.size() - 1; i >= 0; i--)
+                try { hooks.get(i).unhook(); } catch (Throwable ignored) {}
+            // Alpha 3 learned-entry behavior remains installed if highlighting fails.
+            XposedBridge.log("[SmartBookPhrase] Highlight hooks not installed: " + t);
+        }
+    }
+
+    private void onRender(Object coroutine) {
+        // bn8 publishes the finished reader paragraph on the UI dispatcher.
+        // Never mutate a TextView from an unexpected background thread.
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            diag("Reader highlight skipped: non-main render");
+            return;
+        }
+        try {
+            Object h = holder.get(coroutine);
+            TextView view = (TextView) readerText.get(h);
+            if (view == null) return;
+            CharSequence text = view.getText();
+            Object env = environment.get(h);
+            Object repo = repository.get(env);
+            Object lang = language.invoke(languageProvider.get(env));
+            Object colors = readerColors.get(readerState.get(h));
+            if (!(text instanceof Spannable) || !repoType.isInstance(repo) || lang == null || colors == null) {
+                visible.remove(view);
+                diag("Reader highlight skipped: missing native text/state");
+                return;
+            }
+            Rendered r = new Rendered(text, repo, colors, lang);
+            visible.put(view, r);
+            apply(view, r);
+        } catch (Throwable t) { diag("Reader highlight failed: " + t.getClass().getSimpleName()); }
+    }
+
+    private void queueRefresh() {
+        if (!refreshQueued.compareAndSet(false, true)) return;
+        main.post(() -> {
+            refreshQueued.set(false);
+            // Re-evaluate the currently published paragraphs against the actual native
+            // set. The coroutine may suspend before the write, then emit again at completion.
+            for (Map.Entry<TextView, Rendered> e : new ArrayList<>(visible.entrySet())) {
+                TextView view = e.getKey();
+                Rendered r = e.getValue();
+                if (view == null || r == null) continue;
+                if (view.getText() != r.text.get()) { visible.remove(view); continue; }
+                try { apply(view, r); }
+                catch (Throwable t) { diag("Reader refresh failed: " + t.getClass().getSimpleName()); }
+            }
+        });
+    }
+
+    private void apply(TextView view, Rendered r) throws Exception {
+        CharSequence current = view.getText();
+        if (current != r.text.get() || !(current instanceof Spannable)) return;
+        Spannable text = (Spannable) current;
+        Object repo = r.repo.get(), colors = r.colors.get();
+        if (repo == null || colors == null) return;
+        Object map = words.get(repo);
+        Object set = map instanceof Map ? ((Map<?, ?>) map).get(r.language) : null;
+        Object[] snapshot = set instanceof Set ? ((Set<?>) set).toArray() : new Object[0];
+        String plain = text.toString();
+        List<PhraseHighlightPolicy.Match> matches = PhraseHighlightPolicy.find(plain, snapshot);
+        List<PhraseHighlightPolicy.Match> valid = new ArrayList<>();
+        for (PhraseHighlightPolicy.Match m : matches) {
+            // Native state returns null when learned highlighting is disabled.
+            // Re-check the actual displayed spelling and language before coloring.
+            if (Boolean.TRUE.equals(learnedState.invoke(repo, r.language, plain.substring(m.start, m.end))))
+                valid.add(m);
+        }
+        int color = learnedColor.getInt(colors);
+        LearnedPhraseSpan[] old = text.getSpans(0, text.length(), LearnedPhraseSpan.class);
+        for (LearnedPhraseSpan s : old) text.removeSpan(s);
+        for (PhraseHighlightPolicy.Match m : valid) {
+            // Add after native spans, at standard priority; do not replace their behavior.
+            text.setSpan(new LearnedPhraseSpan(color), m.start, m.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if (old.length != 0 || !valid.isEmpty()) view.invalidate();
+        if (!valid.isEmpty() || old.length != 0) diag("Reader phrase highlights: " + valid.size());
+    }
+
+    private static Field field(Class<?> owner, String name) throws Exception {
+        Field f = owner.getDeclaredField(name); f.setAccessible(true); return f;
+    }
+    private void diag(String message) {
+        if (diagnostics.getAndIncrement() < 80) XposedBridge.log("[SmartBookPhrase] " + message);
+    }
+}

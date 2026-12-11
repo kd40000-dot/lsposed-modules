@@ -8,3 +8,6 @@ java -cp "$OUT" PhrasePolicyTest
 
 javac -encoding UTF-8 -d "$OUT" app/src/main/java/io/github/smartbookphrase/HeaderPolicy.java tests/HeaderPolicyTest.java
 java -cp "$OUT" HeaderPolicyTest
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" app/src/main/java/io/github/smartbookphrase/PhraseHighlightPolicy.java tests/PhraseHighlightPolicyTest.java
+java -cp "$OUT" PhraseHighlightPolicyTest
