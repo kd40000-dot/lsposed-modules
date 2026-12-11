@@ -1,6 +1,6 @@
-# Smart Book Phrase Learning — Alpha 2
+# Smart Book Phrase Learning — Alpha 3
 
-Experimental reader-only LSPosed module for Smart Book 3.6 (1804). Alpha 1 compiled and installed hooks, but the phrase Learned control was absent. Alpha 2 expands reader context detection, observes the native repository state, and can expose the existing control after binding if the state and click handler are valid. Runtime testing pending.
+Experimental reader-only LSPosed module for Smart Book 3.6 (1804). Alpha 1 and 2 installed hooks but the phrase header remained absent. Alpha 3 targets the earlier adapter count/type gate and cached header flag in the reader translation panel. It uses the native binder and click listener. Device validation pending.
 
 The module permits multiword learned entries via the existing reader control. It uses native storage and does not change the book, dictionary, bulk-add UI, tokenizer, highlighting or statistics. Scope is limited to com.kursx.smartbook's main process and the verified classes3.dex fingerprint; mismatches fail closed.
 
@@ -17,7 +17,7 @@ See the root GitHub Actions workflow for CI. APKs are debug signed initially. A 
 ## Device test
 Back up vocabulary. Install the module, enable it only for Smart Book in LSPosed and force-stop/reopen Smart Book. Select a multiword dictionary entry, mark it learned, confirm the whole phrase is stored and its components are unaffected. Restart and toggle it off. Test 2–5 words and ordinary single words. Observe highlighting without assuming it works. Disable the module to restore the native UI; native vocabulary entries are not deleted by disabling.
 
-If the control is missing, check LSPosed logs for [SmartBookPhrase]. Alpha 2 records phrase binding scope, predicate invocation, repository state availability, visibility and listener status. It never logs selected text. If Android rejects an upgrade due to CI debug signing, uninstall only this module (not Smart Book), install the new APK and re-enable its scope.
+If the control is missing, check LSPosed logs for [SmartBookPhrase]. Alpha 3 records phrase binding scope, predicate invocation, repository state availability, visibility and listener status. It never logs selected text. If Android rejects an upgrade due to CI debug signing, uninstall only this module (not Smart Book), install the new APK and re-enable its scope.
 
 ## Scope
 No arbitrary word count cap. Horizontal whitespace and lexical tokens only; paragraph boundaries and sentence punctuation excluded in Alpha 1. No target APK or credentials included.

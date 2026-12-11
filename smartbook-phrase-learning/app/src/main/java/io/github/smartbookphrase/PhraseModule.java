@@ -22,7 +22,7 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
-/** Alpha 2: reader-scoped eligibility override, with native-control fallback and bounded diagnostics. */
+/** Alpha 3: reader adapter header eligibility plus native-control fallback. */
 public final class PhraseModule implements IXposedHookLoadPackage {
     private static final String PKG = "com.kursx.smartbook";
     private static final String READER = PKG + ".reader.ReaderActivity";
@@ -111,7 +111,9 @@ public final class PhraseModule implements IXposedHookLoadPackage {
                     try {
                         if (p.args[0] == null) return;
                         String text = (String) selected.get(p.args[0]);
-                        if (!PhrasePolicy.isPhrase(text)) return;
+                        boolean phrase = PhrasePolicy.isPhrase(text);
+                        if (foregroundReader.get() != null) diag("Native binder reached: phrase=" + phrase);
+                        if (!phrase) return;
                         View view = (View) itemView.get(p.thisObject);
                         Activity owner = view == null ? null : findActivity(view.getContext());
                         boolean direct = owner != null && readerClass.isInstance(owner);
@@ -150,13 +152,152 @@ public final class PhraseModule implements IXposedHookLoadPackage {
                     }
                 }
             }));
-            log("Alpha 2 hooks installed (Smart Book 3.6 / 1804)");
+            installAdapterHooks(loader, itemClass, selected, binderClass, learnedView, record,
+                    languageClass, hooks);
+            log("Alpha 3 hooks installed (Smart Book 3.6 / 1804)");
         } catch (Throwable t) {
             for (int i = hooks.size() - 1; i >= 0; i--) {
                 try { hooks.get(i).unhook(); } catch (Throwable ignored) {}
             }
             log("Hook installation failed: " + t);
         }
+    }
+
+
+    /**
+     * dlc creates the reader's three translation-panel adapters. Both dynamic adapters
+     * omit the header at the count/type stage for phrases; pl caches the same gate.
+     * Register only eligible adapters created while the reader is active. Keep their
+     * layout stable even when the reader temporarily pauses.
+     */
+    private void installAdapterHooks(ClassLoader loader, Class<?> itemClass,
+            Field selected, Class<?> binderClass, Field learnedView, Method record,
+            Class<?> languageClass, List<XC_MethodHook.Unhook> hooks) throws Exception {
+        Class<?> fragment = Class.forName("dlc", false, loader);
+        Class<?> ai = Class.forName("v3c", false, loader);
+        Class<?> translation = Class.forName("xm", false, loader);
+        Class<?> paragraphs = Class.forName("pl", false, loader);
+        Class<?> holder = Class.forName("androidx.recyclerview.widget.COM3", false, loader);
+        Class<?> repo = Class.forName("n86", false, loader);
+        Class<?> settings = Class.forName("i09", false, loader);
+        final Field repository = findField(binderClass, "return");
+        final Field preference = findField(binderClass, "class");
+        final Field language = findField(itemClass, "record");
+        final java.lang.reflect.Constructor<?> langCtor = languageClass.getDeclaredConstructor(String.class, String.class);
+        langCtor.setAccessible(true);
+        final Method currentLanguage = settings.getDeclaredMethod("throw");
+        currentLanguage.setAccessible(true);
+        final Method learnedState = repo.getDeclaredMethod("extends", languageClass, String.class);
+        learnedState.setAccessible(true);
+        final Field aiText = findField(ai, "tailrec");
+        final Field aiLazy = findField(ai, "crossinline");
+        final Method lazyValue = aiLazy.getType().getDeclaredMethod("getValue");
+        lazyValue.setAccessible(true);
+        final Field xmItem = findField(translation, "native");
+        final Field plItem = findField(paragraphs, "tailrec");
+        final Field plEnabled = findField(paragraphs, "this");
+        final Field aiDetails = findField(ai, "while");
+        final Field aiBody = findField(ai, "false");
+        final Field xmDetails = findField(translation, "while");
+        final Field xmBody = findField(translation, "this");
+        final Field xmOther = findField(translation, "import");
+        if (aiText.getType() != String.class || xmItem.getType() != itemClass ||
+                plItem.getType() != itemClass || plEnabled.getType() != boolean.class ||
+                aiBody.getType() != String.class || xmBody.getType() != String.class ||
+                xmOther.getType() != String.class || repository.getType() != repo ||
+                preference.getType() != settings || language.getType() != String.class ||
+                currentLanguage.getReturnType() != String.class ||
+                learnedState.getReturnType() != Boolean.class)
+            throw new IllegalStateException("Adapter field signatures changed");
+
+        final java.util.Map<Object, String> eligible = java.util.Collections.synchronizedMap(
+                new java.util.WeakHashMap<Object, String>());
+        for (Method factory : fragment.getDeclaredMethods()) {
+            Class<?> result = factory.getReturnType();
+            if (!(result == ai && factory.getName().equals("inline")) &&
+                !(result == translation && factory.getName().equals("operator")) &&
+                !(result == paragraphs && factory.getName().equals("super"))) continue;
+            hooks.add(XposedBridge.hookMethod(factory, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        if (p.hasThrowable() || p.getResult() == null) return;
+                        Activity reader = foregroundReader.get();
+                        if (reader == null || reader.isFinishing() || reader.isDestroyed() ||
+                                Looper.myLooper() != Looper.getMainLooper()) return;
+                        Object adapter = p.getResult();
+                        String text = result == ai ? (String) aiText.get(adapter) :
+                                (String) selected.get((result == translation ? xmItem : plItem).get(adapter));
+                        boolean phrase = PhrasePolicy.isPhrase(text);
+                        diag("Reader adapter " + result.getSimpleName() + ": phrase=" + phrase);
+                        if (!phrase) return;
+                        if (result == paragraphs) {
+                            // pl computes its header flag in its constructor; set it
+                            // before the factory returns the newly created adapter.
+                            plEnabled.setBoolean(adapter, true);
+                            if (!plEnabled.getBoolean(adapter)) return;
+                        }
+                        eligible.put(adapter, text);
+                    } catch (Throwable t) { diag("Adapter registration failed: " + t.getClass().getSimpleName()); }
+                }
+            }));
+        }
+        // v3c and xm have no mutable header flag: reconstruct their exact
+        // native item count and types with a header at position zero.
+        for (Class<?> adapter : new Class<?>[]{ai, translation}) {
+            final boolean isAi = adapter == ai;
+            hooks.add(XposedBridge.hookMethod(adapter.getDeclaredMethod("getItemCount"), new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.hasThrowable() || !eligible.containsKey(p.thisObject)) return;
+                    try {
+                        boolean details = isAi ?
+                                aiDetails.get(p.thisObject) != null && nonempty(aiBody.get(p.thisObject)) :
+                                xmDetails.get(p.thisObject) != null &&
+                                    (nonempty(xmBody.get(p.thisObject)) || nonempty(xmOther.get(p.thisObject)));
+                        p.setResult(HeaderPolicy.count(details));
+                    } catch (Throwable t) { diag("Header count failed: " + t.getClass().getSimpleName()); }
+                }
+            }));
+            hooks.add(XposedBridge.hookMethod(adapter.getDeclaredMethod("getItemViewType", int.class), new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.hasThrowable() || !eligible.containsKey(p.thisObject)) return;
+                    p.setResult(HeaderPolicy.type((Integer) p.args[0]));
+                }
+            }));
+        }
+        for (Class<?> adapter : new Class<?>[]{ai, translation, paragraphs}) {
+            hooks.add(XposedBridge.hookMethod(adapter.getDeclaredMethod("onBindViewHolder", holder, int.class), new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.hasThrowable() || !eligible.containsKey(p.thisObject) ||
+                            (Integer) p.args[1] != 0 || !binderClass.isInstance(p.args[0])) return;
+                    try {
+                        Object vh = p.args[0];
+                        Object item = adapter == ai ? lazyValue.invoke(aiLazy.get(p.thisObject)) :
+                                (adapter == translation ? xmItem : plItem).get(p.thisObject);
+                        String text = (String) selected.get(item);
+                        if (!text.equals(eligible.get(p.thisObject))) return;
+                        Object lang = langCtor.newInstance(language.get(item),
+                                currentLanguage.invoke(preference.get(vh)));
+                        Boolean value = (Boolean) learnedState.invoke(repository.get(vh), lang, text);
+                        TextView control = (TextView) learnedView.get(vh);
+                        // The native n75 binder installs v81 even for an ineligible
+                        // phrase. Do not invent a click handler or override null state.
+                        diag("Adapter header " + adapter.getSimpleName() + ": state=" +
+                                (value == null ? "null" : "valid") + ", listener=" +
+                                (control != null && control.hasOnClickListeners()));
+                        if (value != null && control != null && control.hasOnClickListeners()) {
+                            record.invoke(vh, value.booleanValue());
+                            control.setVisibility(View.VISIBLE);
+                            diag("Reader phrase header enabled");
+                        }
+                    } catch (Throwable t) { diag("Adapter header failed: " + t.getClass().getSimpleName()); }
+                }
+            }));
+        }
+        log("Reader adapter hooks installed (v3c, xm, pl)");
+    }
+
+    private static boolean nonempty(Object value) {
+        return value instanceof String && !((String) value).isEmpty();
     }
 
     private static Field findField(Class<?> c, String name) throws NoSuchFieldException {

@@ -5,3 +5,6 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 javac -encoding UTF-8 -d "$OUT" app/src/main/java/io/github/smartbookphrase/PhrasePolicy.java tests/PhrasePolicyTest.java
 java -cp "$OUT" PhrasePolicyTest
+
+javac -encoding UTF-8 -d "$OUT" app/src/main/java/io/github/smartbookphrase/HeaderPolicy.java tests/HeaderPolicyTest.java
+java -cp "$OUT" HeaderPolicyTest
