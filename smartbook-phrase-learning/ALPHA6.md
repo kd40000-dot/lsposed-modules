@@ -1,0 +1,7 @@
+# Alpha 6 — verified learned color preference mapping
+
+Alpha 5 device evidence: checked Learned state renders the whole expression in normal white text, while unchecked state retains independently learned constituent highlighting. The prior color mapping was incorrect.
+
+Re-inspected the original Smart Book 3.6 base.apk. classes3.dex SHA-256 d8fc523b4a6257822c75c8fa86c2947c6dc216e313b3cdc09fe61e4a70e9e0c3. In bg9.updateDrawState (code 0x2e17e0), instruction at code unit 0x83 branches to 0x87 if the span enum is NOT Lag9.tailrec (Learnt). Otherwise 0x84 loads om8.abstract and jumps to setColor at 0x89. om8.continue is the default fallback, not an unselected learned color. om8 constructor code 0x2c2a00 calls jw1.transient(boolean) at 0x6b and stores into om8.abstract at 0x6f. jw1.transient code 0x211710 reads preference key objects yba.fun (NIGHT_LEARNT_COLOR) and hba.fun (LEARNT_COLOR), confirmed by their constructors and toString methods. In classes.dex (SHA-256 35c34cb6a0e95c0a1bb90807599c9bc7df89f67b4c1e8c902ab26af2949e80ed), mq5.yield explicitly reads night_text_color/text_color; om8.continue is initialized from that method. This supersedes the erroneous mapping in ALPHA5.md.
+
+Only palette field and bounded color diagnostics change. No matching, storage, span ordering, or selection changes. Verify configured learned color, custom color change, toggle off and restart. Debug signing unchanged.

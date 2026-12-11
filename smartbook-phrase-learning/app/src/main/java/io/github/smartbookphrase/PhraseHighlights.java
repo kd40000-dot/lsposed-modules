@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
-/** Alpha 5: presentation-only overlay, using native language, vocabulary and learned color. */
+/** Alpha 6: presentation-only overlay, using native language, vocabulary and learned color. */
 final class PhraseHighlights {
     private final Map<TextView, Rendered> visible = new WeakHashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -69,9 +69,9 @@ final class PhraseHighlights {
         languageProvider = field(env, "public");
         readerState = field(readerHolder, "val");
         readerColors = field(state, "package");
-        // bg9.updateDrawState: Lag9.Learnt uses om8.continue when unselected.
-        // om8.super belongs to Lag9.Recommendation.
-        learnedColor = field(palette, "continue");
+        // om8.abstract is initialized by jw1.transient(boolean), which reads
+        // LEARNT_COLOR / NIGHT_LEARNT_COLOR. om8.continue is ordinary text.
+        learnedColor = field(palette, "abstract");
         words = field(repoType, "null");
         changedText = field(change, "var");
         language = dm.getDeclaredMethod("transient");
@@ -112,7 +112,7 @@ final class PhraseHighlights {
                     if (!param.hasThrowable()) p.queueRefresh();
                 }
             }));
-            XposedBridge.log("[SmartBookPhrase] Alpha 5 phrase highlighting hooks installed");
+            XposedBridge.log("[SmartBookPhrase] Alpha 6 phrase highlighting hooks installed");
         } catch (Throwable t) {
             for (int i = hooks.size() - 1; i >= 0; i--)
                 try { hooks.get(i).unhook(); } catch (Throwable ignored) {}
@@ -191,7 +191,7 @@ final class PhraseHighlights {
             text.setSpan(new LearnedPhraseSpan(color), m.start, m.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         if (old.length != 0 || !valid.isEmpty()) view.invalidate();
-        if (!valid.isEmpty() || old.length != 0) diag("Reader phrase highlights: " + valid.size());
+        if (!valid.isEmpty() || old.length != 0) diag("Reader phrase highlights: " + valid.size() + ", color=0x" + Integer.toHexString(color));
     }
 
     private static Field field(Class<?> owner, String name) throws Exception {
