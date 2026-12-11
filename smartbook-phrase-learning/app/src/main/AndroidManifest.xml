@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="Smart Book Phrase Learning" android:allowBackup="false" android:hasCode="true" android:supportsRtl="true">
+        <meta-data android:name="xposedmodule" android:value="true" />
+        <meta-data android:name="xposeddescription" android:value="Enable native learned status for multiword selections in Smart Book 3.6 (1804)." />
+        <meta-data android:name="xposedminversion" android:value="82" />
+        <meta-data android:name="xposedscope" android:value="com.kursx.smartbook" />
+    </application>
+</manifest>
