@@ -20,6 +20,9 @@ import android.text.Spanned;
 import android.text.method.LinkMovementMethod;
 import android.text.style.ClickableSpan;
 import android.view.View;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.widget.Toast;
 import android.widget.TextView;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
@@ -51,6 +54,8 @@ final class SavedDefinitions {
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final AtomicInteger diagnostics=new AtomicInteger();
+    private final AtomicInteger localBypasses=new AtomicInteger(), nativeTranslatorEntries=new AtomicInteger();
+    private final int preferenceMenuId=View.generateViewId();
     private volatile WeakReference<Object> provider=new WeakReference<>(null);
     // Only the early native result identity is shared across threads. No persistent dictionary cache.
     private volatile WeakReference<Activity> foregroundReader=new WeakReference<>(null);
@@ -167,9 +172,12 @@ final class SavedDefinitions {
                     try{feature.bindSavedRow(p);}catch(Throwable t){feature.log("Saved row binding skipped: "+t.getClass().getSimpleName());}
                 }
             }));
-            XposedBridge.log("[SmartBookPhrase] Alpha 14 dictionary-first translation hooks installed");
-            // Optional early path is isolated: a mapping failure must not uninstall Alpha 13's proven hooks.
+            XposedBridge.log("[SmartBookPhrase] Alpha 15 dictionary-first translation hooks installed");
+            // Optional integrations are isolated: never remove the proven dictionary hooks if one fails.
             feature.installEarly(loader);
+            feature.installReaderPreference();
+            feature.installTranslatorAudit(loader);
+            feature.installNativeAccent();
         }catch(Throwable t){
             for(int i=hooks.size()-1;i>=0;i--)try{hooks.get(i).unhook();}catch(Throwable ignored){}
             XposedBridge.log("[SmartBookPhrase] Saved definitions unavailable: "+t.getClass().getSimpleName());
@@ -212,6 +220,88 @@ final class SavedDefinitions {
             repoProvider.getType()!=dbProvider || cardDeleted.getType()!=long.class ||
             adapterHeader.getType()!=boolean.class || bodyText.getType()!=TextView.class)
             throw new IllegalStateException("Dictionary signatures changed");
+    }
+
+    private volatile Field nativeActionText;
+
+    private void installNativeAccent(){
+        try{
+            Field f=field(bodyHolder,"var");
+            if(f.getType()!=TextView.class)throw new IllegalStateException("Native action signature");
+            nativeActionText=f;
+        }catch(Throwable t){log("Dictionary-first native accent unavailable: "+t.getClass().getSimpleName());}
+    }
+
+    private boolean preference(Context owner){
+        return owner.getSharedPreferences(SETTINGS,Context.MODE_PRIVATE).getBoolean(PREFER,true);
+    }
+
+    private void installReaderPreference(){
+        try{
+            Method menu=method(reader,"onCreateOptionsMenu",Menu.class);
+            if(menu.getReturnType()!=boolean.class)throw new IllegalStateException("Reader menu signature");
+            XposedBridge.hookMethod(menu,new XC_MethodHook(){
+                @Override protected void afterHookedMethod(MethodHookParam p){
+                    try{
+                        if(p.hasThrowable() || !Boolean.TRUE.equals(p.getResult()))return;
+                        Activity owner=(Activity)p.thisObject;
+                        Menu items=(Menu)p.args[0];
+                        if(items==null)return;
+                        MenuItem toggle=items.findItem(preferenceMenuId);
+                        if(toggle==null)toggle=items.add(Menu.NONE,preferenceMenuId,Menu.NONE,
+                            "Prefer saved dictionary definitions");
+                        toggle.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
+                        toggle.setCheckable(true).setChecked(preference(owner));
+                        toggle.setOnMenuItemClickListener(item->{
+                            try{
+                                boolean next=!preference(owner);
+                                owner.getSharedPreferences(SETTINGS,Context.MODE_PRIVATE).edit().putBoolean(PREFER,next).apply();
+                                invalidate();
+                                manualBypass.clear();
+                                manualTabs.clear();
+                                item.setChecked(next);
+                                // The reader's current panel can hold a synthetic early result.
+                                // Apply the setting to the next selection rather than mutating its adapter.
+                                Toast.makeText(owner,next?"Saved definitions enabled for next selection":
+                                    "Native translation enabled for next selection",Toast.LENGTH_SHORT).show();
+                                log("Dictionary-first preference: "+(next?"enabled":"disabled"));
+                            }catch(Throwable t){log("Dictionary-first preference update failed: "+t.getClass().getSimpleName());}
+                            return true;
+                        });
+                    }catch(Throwable t){log("Dictionary-first reader menu failed: "+t.getClass().getSimpleName());}
+                }
+            });
+            log("Dictionary-first reader preference installed");
+        }catch(Throwable t){log("Dictionary-first reader preference unavailable: "+t.getClass().getSimpleName());}
+    }
+
+    private void installTranslatorAudit(ClassLoader l){
+        try{
+            // The native translation coroutine calls h05.protected for its provider request.
+            // Observe entry only; this may resolve from a native cache and is not a token counter.
+            Class<?> scope=type(l,"anc"),mode=type(l,"ml9");
+            Method entry=method(type(l,"h05"),"protected",String.class,type(l,"gb3"),type(l,"bnc"),
+                String.class,String.class,mode,scope,String.class,type(l,"dd2"));
+            if(entry.getReturnType()!=Object.class)throw new IllegalStateException("Translator entry signature");
+            XposedBridge.hookMethod(entry,new XC_MethodHook(){
+                @Override protected void beforeHookedMethod(MethodHookParam p){
+                    try{
+                        Activity owner=foregroundReader.get();
+                        Object m=p.args[5],kind=p.args[6];
+                        if(owner==null || owner.isFinishing() || owner.isDestroyed() || m==null ||
+                                !(kind instanceof Enum))return;
+                        String name=((Enum<?>)kind).name();
+                        if(!"Word".equals(name)&&!"Selection".equals(name))return;
+                        if(!SavedDefinitionPolicy.translationTab((String)modeId.get(m),
+                                custom.isInstance(m)?(String)customTitle.get(m):null))return;
+                        XposedBridge.log("[SmartBookPhrase] Dictionary-first audit: native provider entry #"+
+                            nativeTranslatorEntries.incrementAndGet()+"; local bypasses="+localBypasses.get()+
+                            "; preference="+preference(owner));
+                    }catch(Throwable t){log("Dictionary-first audit skipped: "+t.getClass().getSimpleName());}
+                }
+            });
+            log("Dictionary-first native translator audit installed");
+        }catch(Throwable t){log("Dictionary-first native translator audit unavailable: "+t.getClass().getSimpleName());}
     }
 
     private void installEarly(ClassLoader l){
@@ -258,7 +348,7 @@ final class SavedDefinitions {
                         if(Looper.myLooper()==Looper.getMainLooper() || state.getByte(p.thisObject)!=0)return;
                         Activity owner=foregroundReader.get();
                         if(owner==null || owner.isFinishing() || owner.isDestroyed() ||
-                            !owner.getSharedPreferences(SETTINGS,Context.MODE_PRIVATE).getBoolean(PREFER,true))return;
+                            !preference(owner))return;
                         Object kind=scope.get(p.thisObject), mode=modes.get(p.thisObject);
                         if(!(kind instanceof Enum) || mode==null)return;
                         String scopeName=((Enum<?>)kind).name();
@@ -289,7 +379,7 @@ final class SavedDefinitions {
                         if(!dao.isInstance(activeDao))return;
                         List<SavedDefinitionPolicy.Entry> entries=lookup(activeDao,w,s,t);
                         if(entries.isEmpty() || generation!=dictionaryEpoch.get() || foregroundReader.get()!=owner ||
-                            bypassActive(w,s,t))return;
+                            bypassActive(w,s,t) || !preference(owner))return;
                         // Use the provider's actual native result format, verified by the app's own mapper.
                         // dmc normally returns nxa and writes remote history inside its body; we bypass
                         // that body on a local hit. The result is only passed to native reader UI state.
@@ -298,6 +388,9 @@ final class SavedDefinitions {
                             w,(String)id.invoke(selectedFormat));
                         handoffs.put(nativeResult,new Handoff(w,s,t,entries,generation));
                         p.setResult(nativeResult);
+                        XposedBridge.log("[SmartBookPhrase] Dictionary-first audit: local bypass #"+
+                            localBypasses.incrementAndGet()+"; native provider entries="+nativeTranslatorEntries.get()+
+                            "; queryMs="+(SystemClock.elapsedRealtime()-start));
                         log("Dictionary-first early: local hit before native translation; queryMs="+
                             (SystemClock.elapsedRealtime()-start));
                     }catch(Throwable t){log("Dictionary-first early fallback: "+t.getClass().getSimpleName());}
@@ -371,8 +464,7 @@ final class SavedDefinitions {
         }
         View page=(View)recyclers.get(index), root=(View)fragmentView.invoke(fragment);
         if(page==null || root==null){log("Dictionary-first "+path+": view unavailable");return false;}
-        SharedPreferences prefs=owner.getSharedPreferences(SETTINGS,Context.MODE_PRIVATE);
-        if(!prefs.getBoolean(PREFER,true)){log("Dictionary-first "+path+": preference off");return false;}
+        if(!preference(owner)){log("Dictionary-first "+path+": preference off");return false;}
         Object activeProvider=provider.get();
         if(activeProvider==null){log("Dictionary-first "+path+": native dictionary provider unavailable");return false;}
         Object selection=selected.invoke(fragment);
@@ -490,8 +582,10 @@ final class SavedDefinitions {
         try{
             if(!stillCurrent(r)){log("Dictionary-first: stale lookup discarded");return;}
             if(rows.isEmpty()){log("Dictionary-first fallback: "+reason);fallback(r);return;}
-            if(r.epoch!=dictionaryEpoch.get()){
-                log("Dictionary-first: dictionary changed during lookup");fallback(r);return;
+            Object fragment=r.fragment.get();
+            Activity owner=fragment==null?null:(Activity)fragmentActivity.invoke(fragment);
+            if(owner==null || !preference(owner) || r.epoch!=dictionaryEpoch.get()){
+                log("Dictionary-first: preference or dictionary changed during lookup");fallback(r);return;
             }
             r.entries=rows;
             // A single native body row avoids the repeated row padding and full-size labels.
@@ -523,7 +617,10 @@ final class SavedDefinitions {
         if(adapter!=null)savedAdapters.remove(adapter);
         // The native request is asynchronous, so a thread-local bypass would not work.
         // Mark this exact word/language pair briefly; expire rather than keep a dictionary cache.
-        if(manual)manualTabs.computeIfAbsent(r.selection,k->new HashSet<>()).add(r.index);
+        if(manual){
+            manualTabs.computeIfAbsent(r.selection,k->new HashSet<>()).add(r.index);
+            XposedBridge.log("[SmartBookPhrase] Dictionary-first audit: manual native translation requested");
+        }
         long now=SystemClock.elapsedRealtime();
         manualBypass.entrySet().removeIf(e->e.getValue()<now);
         manualBypass.put(bypassKey(r.word,r.source,r.target),now+15000);
@@ -542,13 +639,37 @@ final class SavedDefinitions {
         int index=(Integer)p.args[1]-(adapterHeader.getBoolean(p.thisObject)?1:0);
         if(index!=0)return;
         TextView view=(TextView)bodyText.get(p.args[0]);
-        renderSaved(view,r);
+        int accent=nativeAccent(view,p.args[0]);
+        renderSaved(view,r,accent);
     }
 
-    private void renderSaved(TextView view,Request r){
+    private int nativeAccent(TextView view,Object holder){
+        int body=view.getCurrentTextColor(), link=view.getLinkTextColors().getDefaultColor();
+        try{
+            Field f=nativeActionText;
+            if(f!=null){
+                TextView action=(TextView)f.get(holder);
+                if(action!=null && action.getCurrentTextColor()!=body)return action.getCurrentTextColor();
+            }
+            // Some variants use the normal text color for links; resolve the
+            // actual app theme accent instead of assuming white or hardcoding cyan.
+            if(link==body){
+                android.util.TypedValue value=new android.util.TypedValue();
+                int attr=view.getResources().getIdentifier("colorAccent","attr",view.getContext().getPackageName());
+                if(attr==0)attr=android.R.attr.colorAccent;
+                if(view.getContext().getTheme().resolveAttribute(attr,value,true)){
+                    if(value.resourceId!=0)return view.getContext().getColor(value.resourceId);
+                    if(value.type>=android.util.TypedValue.TYPE_FIRST_COLOR_INT &&
+                            value.type<=android.util.TypedValue.TYPE_LAST_COLOR_INT)return value.data;
+                }
+            }
+        }catch(Throwable t){log("Dictionary-first action color fallback: "+t.getClass().getSimpleName());}
+        return link;
+    }
+
+    private void renderSaved(TextView view,Request r,int accent){
         SpannableStringBuilder text=new SpannableStringBuilder();
         int captionColor=view.getTextColors().getDefaultColor();
-        int accent=view.getLinkTextColors().getDefaultColor();
         int muted=(captionColor&0x00ffffff)|0xaa000000;
         int start=text.length();
         text.append(r.entries.size()>1?"Saved dictionary definitions":"Saved dictionary definition");
@@ -567,7 +688,7 @@ final class SavedDefinitions {
                     try{
                         if(!stillCurrent(r))return;
                         if(!r.expanded.remove(item))r.expanded.add(item);
-                        renderSaved(view,r);
+                        renderSaved(view,r,accent);
                     }catch(Throwable t){log("Saved context toggle failed: "+t.getClass().getSimpleName());}
                 });
                 if(open){
