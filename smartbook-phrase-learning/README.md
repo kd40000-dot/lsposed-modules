@@ -1,4 +1,4 @@
-# Smart Book Phrase Learning — Alpha 10
+# Smart Book Phrase Learning — Alpha 11
 
 Experimental reader-only LSPosed module for Smart Book 3.6 (1804). Alpha 6 learned-phrase color and behavior accepted by device tester. Alpha 7 adds native selection-popup Hyphenate/Unhyphenate actions with book-wide and occurrence-specific corrections, applied before paragraph tokenization. Alpha 7 device validation passed 11 of 12 checks, with book-wide corrections untested. Alpha 9 improves selection-menu availability; device validation of that fix has not been reported. Alpha 10 preserves its runtime code and restores permanent release signing.
 
@@ -24,3 +24,6 @@ No arbitrary word count cap. Highlighting matches full expressions with ordinary
 
 ## Manual hyphenation
 Long-press and select a complete expression in the reader, open its native selection menu, choose Hyphenate or Unhyphenate, and choose scope. Single horizontal Unicode spaces and ASCII hyphens are supported. Outer selection whitespace and punctuation are ignored; internal punctuation, multiple consecutive separators, partial existing compounds and cross-paragraph selections remain rejected. Alpha 9 uses native selection records, exact source-range alignment and native holder recovery. Corrections persist in a separate private preference file in Smart Book. The original book and saved vocabulary are not rewritten. Existing vocabulary keys are not migrated between hyphenated and spaced forms. Reverse a correction with the opposite action. Disable the module to see original text; clearing Smart Book data also removes the overlay. Reader tokenization, dictionary matching, translation context, reading position and runtime popup integration require device testing.
+
+## Alpha 10–11 validation
+Alpha 10 permanently signed build passed all seven user device checks: installation, LSPosed recognition, preservation of previous corrections and learned highlights, new hyphenation, unhyphenation, and multiword learning. Alpha 11 changes version metadata and artifact naming only; its purpose is validating in-place upgrade using the same signing certificate. Book-wide corrections and exact Alpha 9 selection edge cases have not been independently reported as tested. Stable release pending upgrade validation.
