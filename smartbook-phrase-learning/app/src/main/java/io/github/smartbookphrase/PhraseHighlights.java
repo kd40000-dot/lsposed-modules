@@ -24,9 +24,14 @@ import de.robv.android.xposed.XposedBridge;
 /** Alpha 16: presentation-only overlay for spaced and hyphenated learned compounds. */
 final class PhraseHighlights {
     private final Map<TextView, Rendered> visible = new WeakHashMap<>();
+    // Views drawn by native dictionary spans may not have a usable overlay snapshot.
+    // Main-thread only, weak keys, no selected text retained.
+    private final Map<TextView, Boolean> nativePaintViews = new WeakHashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicBoolean refreshQueued = new AtomicBoolean();
     private final AtomicInteger diagnostics = new AtomicInteger();
+    private final AtomicInteger paintDiagnostics = new AtomicInteger();
+    private final AtomicInteger changeDiagnostics = new AtomicInteger();
     private final Field holder, readerText, environment, repository, languageProvider,
             readerState, readerColors, learnedColor, words, changedText;
     private final Method language, learnedState;
@@ -109,7 +114,15 @@ final class PhraseHighlights {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     if (param.hasThrowable()) return;
                     try {
-                        if (PhraseHighlightPolicy.isHighlightable((String) p.changedText.get(param.thisObject))) p.queueRefresh();
+                        if (PhraseHighlightPolicy.isHighlightable((String) p.changedText.get(param.thisObject))) {
+                            p.queueRefresh();
+                            // p86 returns tyc only after updating x86.null and publishing
+                            // the native learned-state event. A suspended invocation is
+                            // not a completed write; the final resume queues another refresh.
+                            if (param.getResult()!=null && "tyc".equals(param.getResult().getClass().getName()) &&
+                                    p.changeDiagnostics.getAndIncrement()<100)
+                                XposedBridge.log("[SmartBookPhrase] Native compound color: learned-state write completed");
+                        }
                     } catch (Throwable t) { p.diag("Learned refresh inspection failed: " + t.getClass().getSimpleName()); }
                 }
             }));
@@ -118,12 +131,71 @@ final class PhraseHighlights {
                     if (!param.hasThrowable()) p.queueRefresh();
                 }
             }));
-            XposedBridge.log("[SmartBookPhrase] Alpha 16 compound highlighting hooks installed");
+            XposedBridge.log("[SmartBookPhrase] Alpha 18 compound highlighting hooks installed");
+            p.installNativeDictionaryColor(loader);
         } catch (Throwable t) {
             for (int i = hooks.size() - 1; i >= 0; i--)
                 try { hooks.get(i).unhook(); } catch (Throwable ignored) {}
             // Alpha 3 learned-entry behavior remains installed if highlighting fails.
             XposedBridge.log("[SmartBookPhrase] Highlight hooks not installed: " + t);
+        }
+    }
+
+    /**
+     * Native cn8.transient's dictionary-match branch constructs bg9 with ag9.var
+     * before the ordinary word learned-state check. Keep its selection/category,
+     * typeface and underline behavior, but use the native learned color when its
+     * exact selection key is learned. No alias, mutation or additional vocabulary.
+     */
+    private void installNativeDictionaryColor(ClassLoader loader) {
+        try {
+            Class<?> adapter=Class.forName("kf9",false,loader);
+            Class<?> env=Class.forName("eg9",false,loader);
+            Class<?> category=Class.forName("ag9",false,loader);
+            Class<?> reader=Class.forName("com.kursx.smartbook.shared.ReaderText",false,loader);
+            Field spanAdapter=field(nativeWordSpan,"enum"), spanView=field(nativeWordSpan,"class"),
+                spanCategory=field(nativeWordSpan,"tailrec"), spanColors=field(nativeWordSpan,"this"),
+                adapterEnv=field(adapter,"class");
+            Object dictionaryCategory=field(category,"var").get(null);
+            Method draw=nativeWordSpan.getDeclaredMethod("updateDrawState",TextPaint.class);
+            if(spanAdapter.getType()!=adapter || !TextView.class.isAssignableFrom(spanView.getType()) ||
+                    spanCategory.getType()!=category || spanColors.getType()!=learnedColor.getDeclaringClass() ||
+                    adapterEnv.getType()!=env || dictionaryCategory==null || draw.getReturnType()!=void.class)
+                throw new IllegalStateException("Native dictionary draw signatures changed");
+            XposedBridge.hookMethod(draw,new XC_MethodHook(){
+                @Override protected void afterHookedMethod(MethodHookParam p){
+                    if(p.hasThrowable() || Looper.myLooper()!=Looper.getMainLooper())return;
+                    try{
+                        Object span=p.thisObject;
+                        if(spanCategory.get(span)!=dictionaryCategory)return;
+                        String key=(String)nativeWordKey.get(span);
+                        if(!PhraseHighlightPolicy.isHighlightable(key))return;
+                        Object view=spanView.get(span);
+                        if(!reader.isInstance(view))return;
+                        Object nativeAdapter=spanAdapter.get(span);
+                        if(!adapter.isInstance(nativeAdapter))return;
+                        Object environment=adapterEnv.get(nativeAdapter);
+                        if(environment==null)return;
+                        Object repo=repository.get(environment);
+                        Object lang=language.invoke(languageProvider.get(environment));
+                        Object palette=spanColors.get(span);
+                        if(!repoType.isInstance(repo) || lang==null || palette==null)return;
+                        // Register both learned and unlearned views so both transitions
+                        // repaint even when no presentation-only overlay was installed.
+                        nativePaintViews.put((TextView)view,Boolean.TRUE);
+                        Boolean learned=(Boolean)learnedState.invoke(repo,lang,key);
+                        if(Boolean.TRUE.equals(learned))
+                            ((TextPaint)p.args[0]).setColor(learnedColor.getInt(palette));
+                        // False/null intentionally leaves the exact native dictionary color.
+                        if(paintDiagnostics.getAndIncrement()<60)
+                            XposedBridge.log("[SmartBookPhrase] Native compound color: dictionary span learned="+learned);
+                    }catch(Throwable t){diag("Native compound color fallback: "+t.getClass().getSimpleName());}
+                }
+            });
+            XposedBridge.log("[SmartBookPhrase] Alpha 18 native dictionary color precedence hook installed");
+        }catch(Throwable t){
+            // Preserve earlier phrase highlighting even if this optional hook fails.
+            XposedBridge.log("[SmartBookPhrase] Native dictionary color hook unavailable: "+t.getClass().getSimpleName());
         }
     }
 
@@ -160,6 +232,9 @@ final class PhraseHighlights {
             refreshQueued.set(false);
             // Re-evaluate the currently published paragraphs against the actual native
             // set. The coroutine may suspend before the write, then emit again at completion.
+            for (TextView view : new ArrayList<>(nativePaintViews.keySet())) {
+                if (view!=null && view.isAttachedToWindow()) view.invalidate();
+            }
             for (Map.Entry<TextView, Rendered> e : new ArrayList<>(visible.entrySet())) {
                 TextView view = e.getKey();
                 Rendered r = e.getValue();

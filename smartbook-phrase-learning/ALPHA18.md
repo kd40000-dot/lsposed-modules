@@ -1,0 +1,11 @@
+# Alpha 18 — native dictionary color precedence
+
+Alpha 17 user validation: 4 passed (one-tap selection, learned state when reopening panel, persistence after restart, fast saved definitions), 2 failed (immediate learn green and unlearn yellow), 5 untested. This confirms native learned state is persisted; color transitions are not validated.
+
+Original APK classes3.dex verified using local DEX parser:
+- cn8.transient 0x2c45dc: dictionary-match branch calls jnd.record at code unit 0x14, selects ag9.var at 0x18 and constructs bg9 at 0x136, without checking native learned state on this branch. Normal word branch invokes n86.extends(gb3,String) at 0x261 and uses ag9.tailrec for learned at 0x280.
+- bg9 constructor 0x2e15d8 stores native selected text in return, adapter enum, text view class, category tailrec, palette this. onClick 0x2e172c uses return for native word selection. bg9.updateDrawState 0x2e17e0 sets category-specific paint; dictionary var reads bg9.import and learned tailrec reads om8.abstract. Keep native category and all behavior; override only final color for native dictionary compound spans whose exact key is learned. False or null (disabled highlight) retains native paint. No aliasing.
+- p86.invokeSuspend 0x282254 adds/removes lowercase keys in x86.null before emitting native notification, returns tyc after completion (0x8d/0xfb). Existing refresh hook queues on each resume; add separate weak view invalidation for native dictionary spans and explicit completion diagnostic. Existing overlay retained for spaced phrases and other native ranges.
+- Native draw hook installed independently of existing hooks; failure does not disable prior features. Only main thread and native ReaderText/adapter, no stored book text, no database writes. Live state query uses x86.extends (0x2828c8), native set lookup; no new persistent cache. Color precedence defect proven statically; actual span key and repaint success remain device tests. Word-frequency index still pending.
+
+Test on previously learned hyphenated word (after reopening and force-stop), learn/unlearn with immediate repaint, spaced phrase and ordinary word regressions, multiple occurrences. If it fails, search Vector for "Native compound color", including hook installation, learned-state write completed, and dictionary span learned=true/false. Logs do not include selected text.
