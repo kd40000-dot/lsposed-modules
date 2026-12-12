@@ -1,8 +1,8 @@
-# Smart Book Phrase Learning — Alpha 6
+# Smart Book Phrase Learning — Alpha 7
 
-Experimental reader-only LSPosed module for Smart Book 3.6 (1804). Alpha 3 verified phrase storage on device; Alpha 4 verified phrase highlighting and toggling, but used recommendation color. Alpha 5 used normal text color by mistake. Alpha 6 uses om8.abstract, traced directly to the native LEARNT_COLOR and NIGHT_LEARNT_COLOR settings. Runtime color validation remains pending.
+Experimental reader-only LSPosed module for Smart Book 3.6 (1804). Alpha 6 learned-phrase color and behavior accepted by device tester. Alpha 7 adds native selection-popup Hyphenate/Unhyphenate actions with book-wide and occurrence-specific corrections, applied before paragraph tokenization. Runtime validation pending.
 
-The module permits multiword learned entries via the existing reader control. It uses native storage and does not change the book, dictionary, bulk-add UI, tokenizer or statistics; adds presentation-only phrase highlighting. Scope is limited to com.kursx.smartbook's main process and the verified classes3.dex fingerprint; mismatches fail closed.
+The module permits multiword learned entries via the existing reader control. It uses native storage and does not change the book, dictionary, bulk-add UI, tokenizer or statistics; adds presentation-only phrase highlighting and optional local separator corrections. Scope is limited to com.kursx.smartbook's main process and the verified classes3.dex fingerprint; mismatches fail closed.
 
 ## Build
 JDK 17, Gradle 8.9, Android SDK 35. From this module directory:
@@ -17,7 +17,10 @@ See the root GitHub Actions workflow for CI. APKs are debug signed initially. A 
 ## Device test
 Back up vocabulary. Install the module, enable it only for Smart Book in LSPosed and force-stop/reopen Smart Book. Select a multiword dictionary entry, mark it learned, confirm the whole phrase is stored and its components are unaffected. Restart and toggle it off. Test 2–5 words and ordinary single words. Observe highlighting without assuming it works. Disable the module to restore the native UI; native vocabulary entries are not deleted by disabling.
 
-If the control is missing, check LSPosed logs for [SmartBookPhrase]. Alpha 6 records phrase binding scope, predicate invocation, repository state availability, visibility and listener status. It never logs selected text. If Android rejects an upgrade due to CI debug signing, uninstall only this module (not Smart Book), install the new APK and re-enable its scope.
+If the control is missing, check LSPosed logs for [SmartBookPhrase]. Alpha 7 records phrase binding scope, predicate invocation, repository state availability, visibility and listener status. It never logs selected text. If Android rejects an upgrade due to CI debug signing, uninstall only this module (not Smart Book), install the new APK and re-enable its scope.
 
 ## Scope
 No arbitrary word count cap. Highlighting matches full expressions with ordinary spaces and the exact native lowercase spelling; no hyphen/space migration. Horizontal whitespace and lexical tokens only; paragraph boundaries and sentence punctuation excluded in Alpha 1. No target APK or credentials included.
+
+## Manual hyphenation
+Long-press and select a complete expression in the reader, open its native selection menu, choose Hyphenate or Unhyphenate, and choose scope. Only single ASCII spaces and hyphens are changed; punctuation, multi-space selections and cross-paragraph selections are rejected. Corrections persist in a separate private preference file in Smart Book. The original book and saved vocabulary are not rewritten. Existing vocabulary keys are not migrated between hyphenated and spaced forms. Reverse a correction with the opposite action. Disable the module to see original text; clearing Smart Book data also removes the overlay. Reader tokenization, dictionary matching, translation context, reading position and runtime popup integration require device testing.

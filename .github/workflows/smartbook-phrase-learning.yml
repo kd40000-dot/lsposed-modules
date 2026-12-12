@@ -36,6 +36,6 @@ jobs:
       - run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: SmartBookPhrase-alpha6-debug
+          name: SmartBookPhrase-alpha7-debug
           path: smartbook-phrase-learning/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
