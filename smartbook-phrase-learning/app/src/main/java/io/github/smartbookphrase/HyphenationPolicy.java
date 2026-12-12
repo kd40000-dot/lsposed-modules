@@ -19,8 +19,8 @@ public final class HyphenationPolicy {
                 out.appendCodePoint(cp);
             } else if (mark(cp) && inWord) {
                 out.appendCodePoint(cp);
-            } else if ((cp == ' ' || cp == '-') && inWord) {
-                char next = join ? '-' : ' ';
+            } else if ((horizontalSpace(cp) || cp == '-') && inWord) {
+                char next = join ? '-' : (cp == '-' ? ' ' : (char) cp);
                 change |= cp != next;
                 out.append(next);
                 inWord = false;
@@ -30,6 +30,21 @@ public final class HyphenationPolicy {
             } else return null;
         }
         return inWord && change ? out.toString() : null;
+    }
+
+    private static boolean horizontalSpace(int cp) {
+        return Character.getType(cp) == Character.SPACE_SEPARATOR;
+    }
+
+    private static boolean whitespace(int cp) {
+        return Character.isWhitespace(cp) || Character.isSpaceChar(cp);
+    }
+
+    private static boolean edgePunctuation(int cp) {
+        int type = Character.getType(cp);
+        return (type == Character.START_PUNCTUATION || type == Character.END_PUNCTUATION ||
+                type == Character.INITIAL_QUOTE_PUNCTUATION || type == Character.FINAL_QUOTE_PUNCTUATION ||
+                type == Character.OTHER_PUNCTUATION) && !wordPart(cp);
     }
 
     private static boolean mark(int cp) {
@@ -93,13 +108,63 @@ public final class HyphenationPolicy {
         }
     }
 
-    /** Map a selection only when the rendered paragraph is identical apart from edge trim. */
+    public static final class Range {
+        public final int start, end;
+        Range(int start, int end) { this.start = start; this.end = end; }
+    }
+
+    /**
+     * Native text trimming uses Kotlin whitespace (isWhitespace OR isSpaceChar).
+     * Align the complete paragraph, tolerating only outer whitespace and horizontal
+     * whitespace presentation differences. Map both selection endpoints, never guess
+     * a repeated substring or cross a changed letter, punctuation or paragraph break.
+     */
+    public static Range sourceRange(String expected, String displayed, int start, int end) {
+        if (expected == null || displayed == null || start < 0 || end <= start || end > displayed.length()) return null;
+        if (expected.equals(displayed)) return new Range(start, end);
+        int el=0, er=expected.length(), dl=0, dr=displayed.length();
+        while (el<er && whitespace(expected.charAt(el))) el++;
+        while (er>el && whitespace(expected.charAt(er-1))) er--;
+        while (dl<dr && whitespace(displayed.charAt(dl))) dl++;
+        while (dr>dl && whitespace(displayed.charAt(dr-1))) dr--;
+        start=Math.max(start,dl); end=Math.min(end,dr);
+        if (start>=end) return null;
+        int a=-1,z=-1,e=el,d=dl;
+        while (true) {
+            if (d==start) a=e;
+            if (d==end) z=e;
+            if (e==er || d==dr) break;
+            char ec=expected.charAt(e), dc=displayed.charAt(d);
+            if (horizontalSpace(ec) && horizontalSpace(dc)) {
+                int ee=e+1, dd=d+1;
+                while(ee<er && horizontalSpace(expected.charAt(ee))) ee++;
+                while(dd<dr && horizontalSpace(displayed.charAt(dd))) dd++;
+                // Inside a differently sized run, the selected edge is ambiguous.
+                if (ee-e==dd-d) {
+                    if(start>d && start<dd) a=e+start-d;
+                    if(end>d && end<dd) z=e+end-d;
+                }
+                e=ee;d=dd;
+            } else {
+                if(ec!=dc)return null;
+                e++;d++;
+            }
+        }
+        return e==er && d==dr && a>=0 && z>a ? new Range(a,z) : null;
+    }
+
+    /** Ignore accidental outer whitespace or sentence punctuation, but never internal punctuation. */
+    public static Range lexicalRange(String expected, Range r) {
+        if (expected == null || r == null || r.start<0 || r.end>expected.length()) return null;
+        int a=r.start,z=r.end;
+        while(a<z) { int cp=expected.codePointAt(a); if(!whitespace(cp)&&!edgePunctuation(cp))break; a+=Character.charCount(cp); }
+        while(z>a) { int cp=expected.codePointBefore(z); if(!whitespace(cp)&&!edgePunctuation(cp))break; z-=Character.charCount(cp); }
+        return a<z ? new Range(a,z) : null;
+    }
+
+    /** Compatibility helper for original host-side tests and callers. */
     public static int sourceOffset(String expected, String displayed, int start, int end) {
-        if (expected == null || displayed == null || start < 0 || end <= start || end > displayed.length()) return -1;
-        if (expected.equals(displayed)) return start;
-        int left = 0, right = expected.length();
-        while (left < right && Character.isWhitespace(expected.charAt(left))) left++;
-        while (right > left && Character.isWhitespace(expected.charAt(right - 1))) right--;
-        return expected.substring(left, right).equals(displayed) ? left + start : -1;
+        Range r=sourceRange(expected,displayed,start,end);
+        return r==null || r.end-r.start!=end-start ? -1 : r.start;
     }
 }

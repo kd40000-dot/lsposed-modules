@@ -35,6 +35,23 @@ public final class HyphenationPolicyTest {
         eq(3,HyphenationPolicy.sourceOffset("   a b ","a b",0,3));
         eq(-1,HyphenationPolicy.sourceOffset("a  b","a b",0,3));
         eq(2,HyphenationPolicy.sourceOffset("x a b","x a b",2,5));
+        eq("Đúng-vậy",HyphenationPolicy.replacement("Đúng vậy",true));
+        eq("trong-truyện",HyphenationPolicy.replacement("trong truyện",true));
+        eq("Đúng-vậy",HyphenationPolicy.replacement("Đúng\u00a0vậy",true));
+        eq("New-Jersey",HyphenationPolicy.replacement("New\u202fJersey",true));
+        eq(1,HyphenationPolicy.sourceOffset("\u00a0Đúng vậy.\u00a0","Đúng vậy.",0,8));
+        eq(0,HyphenationPolicy.sourceOffset("Đúng\u00a0vậy.","Đúng vậy.",0,8));
+        HyphenationPolicy.Range range=HyphenationPolicy.lexicalRange("Đúng vậy.",
+            HyphenationPolicy.sourceRange("Đúng vậy.","Đúng vậy.",0,9));
+        eq("Đúng vậy","Đúng vậy.".substring(range.start,range.end));
+        range=HyphenationPolicy.lexicalRange("  trong truyện cổ tích...",
+            HyphenationPolicy.sourceRange("  trong truyện cổ tích...","trong truyện cổ tích...",0,12));
+        eq("trong truyện","  trong truyện cổ tích...".substring(range.start,range.end));
+        range=HyphenationPolicy.sourceRange("x  a b","x a b",2,5);
+        eq(3,range.start);eq(6,range.end);
+        eq(null,HyphenationPolicy.sourceRange("x a b","y a b",2,5));
+        eq(false,HyphenationPolicy.matches("trong truyện-cổ-tích",0,"trong truyện"));
+        eq("trong-truyện-cổ-tích",HyphenationPolicy.replacement("trong truyện-cổ-tích",true));
         StringBuilder many=new StringBuilder("word"); for(int i=0;i<1000;i++)many.append(" word");
         eq(many.toString().replace(' ','-'),HyphenationPolicy.replacement(many.toString(),true));
         System.out.println("PASS: "+checks+" hyphenation policy checks");

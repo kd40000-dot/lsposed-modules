@@ -1,3 +1,5 @@
+**Paused:** Alpha 8 signing setup was not completed. Alpha 9 intentionally uses the debug workflow for reader selection fixes. The signed-only workflow is preserved in commit d3083d25 and must be restored with the next release version before performing signing setup and dispatching a signed build.
+
 # Permanent signing
 
 The module retains its existing application ID, io.github.smartbookphrase. Alpha 8 changes no runtime hooks. Generate a unique PKCS12 keystore with alias smartbook-phrase. The same strong password is used for the store and key. Never commit or share the private key or password.

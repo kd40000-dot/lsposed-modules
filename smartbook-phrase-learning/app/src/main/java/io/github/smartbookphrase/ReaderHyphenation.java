@@ -29,14 +29,17 @@ import org.json.JSONObject;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
-/** Alpha 7: reversible, book-local separator overlays before native reader tokenization. */
+/** Alpha 9: use native selection snapshots and recover missing paragraph bindings. */
 final class ReaderHyphenation {
     private final Map<TextView, Snapshot> snapshots = new WeakHashMap<>();
     private final Map<String, Cached> cache = new HashMap<>();
     private final AtomicInteger diagnostics = new AtomicInteger();
     private final Field holderText, holderEnv, holderAdapter, envProvider, providerBook,
             providerBookmark, bookFilename, bookLanguage, bookId, chapterPath;
-    private final Method notifyAll, notifyOne;
+    private final Field selectionParagraph, selectionStart, selectionEnd, selectionText, selectionParagraphText,
+            popupManager, managerRecycler, holderContent;
+    private final Method notifyAll, notifyOne, findHolder, adapterPosition, paragraphText;
+    private final Class<?> nativeHolder;
     private final Constructor<?> actionCtor;
     private final Class<?> callbackType, readerActivity;
     private final Object unit;
@@ -65,6 +68,32 @@ final class ReaderHyphenation {
         Class<?> bookmark = Class.forName("z11", false, loader);
         Class<?> adapter = Class.forName("kf9", false, loader);
         readerActivity = Class.forName("com.kursx.smartbook.reader.ReaderActivity", false, loader);
+        nativeHolder=holder;
+        Class<?> selection = Class.forName("j3c",false,loader);
+        Class<?> popup = Class.forName("lsa",false,loader);
+        Class<?> manager = Class.forName("mkc",false,loader);
+        Class<?> recycler = Class.forName("androidx.recyclerview.widget.RecyclerView",false,loader);
+        Class<?> viewHolder = Class.forName("androidx.recyclerview.widget.COM3",false,loader);
+        Class<?> content = Class.forName("em1",false,loader);
+        // mkc.record builds j3c(paragraphIndex,start,selectedText,end,fullText,context).
+        selectionParagraph=field(selection,"transient");
+        selectionStart=field(selection,"record");
+        selectionEnd=field(selection,"fun");
+        selectionText=field(selection,"where");
+        selectionParagraphText=field(selection,"public");
+        popupManager=field(popup,"record");
+        managerRecycler=field(manager,"where");
+        holderContent=field(holder,"suspend");
+        findHolder=recycler.getMethod("findContainingViewHolder",android.view.View.class);
+        adapterPosition=viewHolder.getMethod("getAdapterPosition");
+        paragraphText=content.getDeclaredMethod("public",int.class);
+        paragraphText.setAccessible(true);
+        if(selectionParagraph.getType()!=int.class || selectionStart.getType()!=int.class ||
+                selectionEnd.getType()!=int.class || selectionText.getType()!=String.class ||
+                selectionParagraphText.getType()!=String.class || popupManager.getType()!=manager ||
+                managerRecycler.getType()!=recycler || holderContent.getType()!=content ||
+                paragraphText.getReturnType()!=String.class || adapterPosition.getReturnType()!=int.class)
+            throw new IllegalStateException("Native selection signatures changed");
         holderText = field(holder,"class");
         holderEnv = field(holder,"goto");
         holderAdapter = field(holder,"val");
@@ -114,7 +143,7 @@ final class ReaderHyphenation {
                     try { h.beforePopup(p); } catch (Throwable t) { h.diag("Hyphenation menu skipped: "+t.getClass().getSimpleName()); }
                 }
             }));
-            XposedBridge.log("[SmartBookPhrase] Alpha 7 hyphenation hooks installed");
+            XposedBridge.log("[SmartBookPhrase] Alpha 9 hyphenation hooks installed");
         } catch (Throwable t) {
             for (int i=hooks.size()-1;i>=0;i--) try { hooks.get(i).unhook(); } catch(Throwable ignored){}
             XposedBridge.log("[SmartBookPhrase] Hyphenation hooks not installed: "+t);
@@ -128,37 +157,86 @@ final class ReaderHyphenation {
         String raw=(String)p.args[0];
         int paragraph=(Integer)p.args[2];
         if (raw==null || paragraph<0) return;
-        Object env=holderEnv.get(p.thisObject), provider=envProvider.get(env);
+        Snapshot s=makeSnapshot(view,p.thisObject,raw,paragraph);
+        if(s==null)return;
+        snapshots.put(view,s);
+        p.args[0]=s.expected;
+        if (!raw.equals(s.expected)) diag("Hyphenation applied before reader tokenization");
+    }
+
+    private Snapshot makeSnapshot(TextView view,Object holder,String raw,int paragraph) throws Exception {
+        if(raw==null || paragraph<0)return null;
+        Object env=holderEnv.get(holder), provider=envProvider.get(env);
         Object book=providerBook.get(provider), bookmark=providerBookmark.get(provider);
-        if (book==null || bookmark==null) return;
+        if (book==null || bookmark==null) return null;
         String filename=(String)bookFilename.get(book), lang=(String)bookLanguage.get(book);
         String chapter=(String)chapterPath.get(bookmark);
-        if (filename==null || filename.isEmpty() || lang==null || chapter==null) return;
+        if (filename==null || filename.isEmpty() || lang==null || chapter==null) return null;
         String key=hash(lang+"\u0000"+bookId.getInt(book)+"\u0000"+filename);
         String fingerprint=hash(raw);
         initPrefs(view.getContext());
         List<HyphenationPolicy.Rule> rules=rules(key);
         String result=HyphenationPolicy.apply(raw,chapter,paragraph,fingerprint,rules);
-        Object adapter=holderAdapter.get(p.thisObject);
-        if (adapter==null || result.length()!=raw.length()) return;
-        snapshots.put(view,new Snapshot(key,chapter,fingerprint,result,paragraph,adapter));
-        p.args[0]=result;
-        if (!raw.equals(result)) diag("Hyphenation applied before reader tokenization");
+        Object adapter=holderAdapter.get(holder);
+        if (adapter==null || result.length()!=raw.length()) return null;
+        return new Snapshot(key,chapter,fingerprint,result,paragraph,adapter);
+    }
+
+    /** Recover the exact current paragraph through the same holder path as native selection. */
+    private Snapshot recover(TextView view,Object popup,int paragraph) throws Exception {
+        Object manager=popupManager.get(popup);
+        if(manager==null)return null;
+        Object recycler=managerRecycler.get(manager);
+        if(recycler==null)return null;
+        Object holder=findHolder.invoke(recycler,view);
+        if(!nativeHolder.isInstance(holder) || holderText.get(holder)!=view ||
+                ((Integer)adapterPosition.invoke(holder))!=paragraph)return null;
+        String raw=(String)paragraphText.invoke(holderContent.get(holder),paragraph);
+        return makeSnapshot(view,holder,raw,paragraph);
     }
 
     private void beforePopup(XC_MethodHook.MethodHookParam p) throws Exception {
         if (!(p.args[0] instanceof TextView) || !(p.args[2] instanceof ArrayList)) return;
         TextView view=(TextView)p.args[0];
-        Snapshot s=snapshots.get(view);
         Activity activity=activity(view.getContext());
-        if (s==null || activity==null || !readerActivity.isInstance(activity)) return;
+        if(activity==null || !readerActivity.isInstance(activity)) { diag("Hyphenation menu: not reader activity"); return; }
+        Object nativeSelection=p.args[1];
+        if(nativeSelection==null){diag("Hyphenation menu: no native selection");return;}
         String displayed=view.getText().toString();
-        int a=Math.min(view.getSelectionStart(),view.getSelectionEnd());
-        int z=Math.max(view.getSelectionStart(),view.getSelectionEnd());
-        int offset=HyphenationPolicy.sourceOffset(s.expected,displayed,a,z);
-        if (offset<0) { diag("Hyphenation menu: unmapped paragraph selection"); return; }
-        String from=displayed.substring(a,z);
-        if (!HyphenationPolicy.matches(s.expected,offset,from)) return;
+        int paragraph=selectionParagraph.getInt(nativeSelection);
+        int a=selectionStart.getInt(nativeSelection), z=selectionEnd.getInt(nativeSelection);
+        // The native menu may be rebuilt after selection handles move. Only use
+        // the captured selection when its full paragraph and range still match.
+        if(!displayed.equals(selectionParagraphText.get(nativeSelection)) || a<0 || z<=a ||
+                z>displayed.length() || !displayed.substring(a,z).equals(selectionText.get(nativeSelection)) ||
+                a!=Math.min(view.getSelectionStart(),view.getSelectionEnd()) ||
+                z!=Math.max(view.getSelectionStart(),view.getSelectionEnd())) {
+            // Native menu sometimes retains an older selection snapshot; the live
+            // selection is authoritative only if we can recover its actual holder.
+            a=Math.min(view.getSelectionStart(),view.getSelectionEnd());
+            z=Math.max(view.getSelectionStart(),view.getSelectionEnd());
+            if(a<0 || z<=a || z>displayed.length()) {diag("Hyphenation menu: invalid live selection");return;}
+            diag("Hyphenation menu: native selection changed; checking live range");
+        }
+        Snapshot candidate=snapshots.get(view);
+        HyphenationPolicy.Range mapped=candidate==null || candidate.paragraph!=paragraph ? null :
+                HyphenationPolicy.sourceRange(candidate.expected,displayed,a,z);
+        if(mapped==null) {
+            candidate=recover(view,p.thisObject,paragraph);
+            if(candidate==null){diag("Hyphenation menu: paragraph snapshot unavailable");return;}
+            mapped=HyphenationPolicy.sourceRange(candidate.expected,displayed,a,z);
+            if(mapped==null){diag("Hyphenation menu: source/display mismatch");return;}
+            snapshots.put(view,candidate);
+            diag("Hyphenation menu: recovered native paragraph");
+        }
+        final Snapshot s=candidate;
+        HyphenationPolicy.Range lexical=HyphenationPolicy.lexicalRange(s.expected,mapped);
+        if(lexical==null){diag("Hyphenation menu: empty lexical selection");return;}
+        final int offset=lexical.start;
+        final String from=s.expected.substring(lexical.start,lexical.end);
+        if (!HyphenationPolicy.matches(s.expected,offset,from)) {
+            diag("Hyphenation menu: selection cuts a word or existing compound");return;
+        }
         ArrayList<Object> actions=new ArrayList<>((ArrayList<?>)p.args[2]);
         for (boolean join : new boolean[]{true,false}) {
             String to=HyphenationPolicy.replacement(from,join);
@@ -185,6 +263,8 @@ final class ReaderHyphenation {
         if(actions.size()!=((ArrayList<?>)p.args[2]).size()) {
             p.args[2]=actions;
             diag("Hyphenation menu actions supplied");
+        } else {
+            diag("Hyphenation menu: no eligible separator (single word, internal punctuation or repeated whitespace)");
         }
     }
 
