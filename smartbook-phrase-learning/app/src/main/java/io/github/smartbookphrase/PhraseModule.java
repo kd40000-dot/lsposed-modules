@@ -154,13 +154,14 @@ public final class PhraseModule implements IXposedHookLoadPackage {
             }));
             installAdapterHooks(loader, itemClass, selected, binderClass, learnedView, record,
                     languageClass, hooks);
-            log("Alpha 20 reader hooks installed (Smart Book 3.6 / 1804)");
+            log("Alpha 21 reader hooks installed (Smart Book 3.6 / 1804)");
             PhraseHighlights.install(loader);
             ReaderHyphenation.install(loader);
             // Alpha 19: native compounds already work. Do not install the generic
             // segmentation/predicate override introduced experimentally in Alpha 17.
             SavedDefinitions.install(loader, lp.appInfo.sourceDir);
             ConstructionLearning.install(loader);
+            NoesisExport.install(loader, lp.appInfo.sourceDir);
         } catch (Throwable t) {
             for (int i = hooks.size() - 1; i >= 0; i--) {
                 try { hooks.get(i).unhook(); } catch (Throwable ignored) {}

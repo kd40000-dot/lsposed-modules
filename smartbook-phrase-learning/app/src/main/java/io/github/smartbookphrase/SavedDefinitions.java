@@ -745,7 +745,7 @@ final class SavedDefinitions {
         },start,text.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
-    private static boolean checkDex(String apk,String entry,String hash)throws Exception{
+    static boolean checkDex(String apk,String entry,String hash)throws Exception{
         try(ZipFile zip=new ZipFile(apk);InputStream in=zip.getInputStream(zip.getEntry(entry))){
             MessageDigest md=MessageDigest.getInstance("SHA-256");byte[] b=new byte[32768];int n;
             while((n=in.read(b))!=-1)md.update(b,0,n);
