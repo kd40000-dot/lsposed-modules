@@ -154,6 +154,7 @@ final class ReaderHyphenation {
                 }
             }));
             XposedBridge.log("[SmartBookPhrase] Alpha 9 hyphenation hooks installed");
+            h.installCorrectedRefresh(loader,render);
             // Optional corrected paragraph accessor: native context requests must see
             // the same text as the renderer, not the original uncorrected string.
             try{
@@ -172,6 +173,62 @@ final class ReaderHyphenation {
             for (int i=hooks.size()-1;i>=0;i--) try { hooks.get(i).unhook(); } catch(Throwable ignored){}
             XposedBridge.log("[SmartBookPhrase] Hyphenation hooks not installed: "+t);
         }
+    }
+
+    /**
+     * Native learned/dictionary changes reach cn8.sealed(key). It tests the RAW
+     * imported paragraph for key before calling cn8.null. Our render hook has
+     * already corrected that text, so this test misses newly introduced words.
+     * Repair only that missed branch; use precisely the original native render
+     * arguments, leaving all uncorrected paragraphs on their native path.
+     */
+    private void installCorrectedRefresh(ClassLoader loader,Method render){
+        try {
+            Class<?> adapter=holderAdapter.getType();
+            Class<?> content=holderContent.getType();
+            Class<?> holderType=Class.forName("androidx.recyclerview.widget.COM3",false,loader);
+            Class<?> source=Class.forName("rhf",false,loader);
+            Method sealed=nativeHolder.getDeclaredMethod("sealed",String.class);
+            Method position=Class.forName("pyc",false,loader).getDeclaredMethod("finally",holderType);
+            Method getItem=adapter.getDeclaredMethod("getItem",int.class);
+            Method getSource=content.getDeclaredMethod("transient");
+            Method rawText=source.getDeclaredMethod("implements",Object.class);
+            if(sealed.getReturnType()!=void.class || position.getReturnType()!=Integer.class ||
+                getItem.getReturnType()!=Object.class || getSource.getReturnType()!=source ||
+                rawText.getReturnType()!=String.class)throw new IllegalStateException("Refresh signatures changed");
+            for(Method m:new Method[]{position,getItem,getSource,rawText,render})m.setAccessible(true);
+            XposedBridge.hookMethod(sealed,new XC_MethodHook(){
+                @Override protected void beforeHookedMethod(MethodHookParam p){
+                    if(Looper.myLooper()!=Looper.getMainLooper())return;
+                    try{
+                        String key=(String)p.args[0];
+                        if(key==null || key.isEmpty())return;
+                        Object holder=p.thisObject;
+                        TextView view=(TextView)holderText.get(holder);
+                        Snapshot previous=view==null?null:snapshots.get(view);
+                        if(previous==null)return;
+                        Object a=holderAdapter.get(holder);
+                        Integer index=(Integer)position.invoke(null,holder);
+                        if(a==null || a!=previous.adapter.get() || index==null || index<0 ||
+                            index!=previous.paragraph)return;
+                        Object item=getItem.invoke(a,index);
+                        Object data=holderContent.get(holder);
+                        String raw=(String)rawText.invoke(getSource.invoke(data),item);
+                        if(raw==null || !hash(raw).equals(previous.rawHash))return;
+                        Snapshot current=makeSnapshot(view,holder,raw,index);
+                        if(current==null || !current.book.equals(previous.book) ||
+                            !current.chapter.equals(previous.chapter))return;
+                        if(!HyphenationPolicy.needsCorrectedRefresh(raw,current.expected,key))return;
+                        // Pass raw text, not the corrected string, so beforeRender applies
+                        // rules exactly once with the original occurrence fingerprint.
+                        render.invoke(holder,raw,false,index,item);
+                        p.setResult(null);
+                        diag("Corrected paragraph native refresh dispatched");
+                    }catch(Throwable t){diag("Corrected paragraph refresh fallback: "+t.getClass().getSimpleName());}
+                }
+            });
+            XposedBridge.log("[SmartBookPhrase] Alpha 19 corrected paragraph refresh hook installed");
+        }catch(Throwable t){diag("Corrected paragraph refresh unavailable: "+t.getClass().getSimpleName());}
     }
 
     private void beforeRender(XC_MethodHook.MethodHookParam p) throws Exception {

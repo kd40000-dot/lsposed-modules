@@ -54,6 +54,22 @@ public final class HyphenationPolicyTest {
         eq("trong-truyện-cổ-tích",HyphenationPolicy.replacement("trong truyện-cổ-tích",true));
         StringBuilder many=new StringBuilder("word"); for(int i=0;i<1000;i++)many.append(" word");
         eq(many.toString().replace(' ','-'),HyphenationPolicy.replacement(many.toString(),true));
+        // Native refresh looks at imported text; manually introduced keys need
+        // the same native render even when the imported text does not contain them.
+        eq(true,HyphenationPolicy.needsCorrectedRefresh("chúng tôi","chúng-tôi","chúng-tôi"));
+        eq(true,HyphenationPolicy.needsCorrectedRefresh("Chúng tôi.","Chúng-tôi.","chúng-tôi"));
+        eq(false,HyphenationPolicy.needsCorrectedRefresh("chúng-tôi","chúng-tôi","chúng-tôi"));
+        eq(false,HyphenationPolicy.needsCorrectedRefresh("chúng tôi nên","chúng-tôi nên","nên"));
+        eq(false,HyphenationPolicy.needsCorrectedRefresh("chúng tôi","chúng-tôi","khác"));
+        eq(false,HyphenationPolicy.needsCorrectedRefresh("chúng tôi","chúng-tôi",""));
+        eq(false,HyphenationPolicy.needsCorrectedRefresh("chúng tôi","chúng-tôi",null));
+        eq(false,HyphenationPolicy.needsCorrectedRefresh("chúng tôi","chúng-tôi!","chúng-tôi"));
+        eq(true,HyphenationPolicy.needsCorrectedRefresh("chúng-tôi","chúng tôi","chúng tôi"));
+        eq(false,HyphenationPolicy.needsCorrectedRefresh("chúng-tôi, chúng tôi","chúng-tôi, chúng-tôi","chúng-tôi"));
+        eq(true,HyphenationPolicy.needsCorrectedRefresh("mẹ kiếp, mẹ kiếp",
+            apply("mẹ kiếp, mẹ kiếp","a",1,"x",one),"mẹ-kiếp"));
+        eq(false,HyphenationPolicy.needsCorrectedRefresh("mẹ kiếp, mẹ kiếp",
+            apply("mẹ kiếp, mẹ kiếp","b",1,"x",one),"mẹ-kiếp"));
         System.out.println("PASS: "+checks+" hyphenation policy checks");
     }
 }

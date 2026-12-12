@@ -1,4 +1,4 @@
-# Smart Book Phrase Learning — Alpha 18
+# Smart Book Phrase Learning — Alpha 19
 
 Experimental reader-only LSPosed module for Smart Book 3.6 (1804). Alpha 6 learned-phrase color and behavior accepted by device tester. Alpha 7 adds native selection-popup Hyphenate/Unhyphenate actions with book-wide and occurrence-specific corrections, applied before paragraph tokenization. Alpha 7 device validation passed 11 of 12 checks, with book-wide corrections untested. Alpha 9 improves selection-menu availability; device validation of that fix has not been reported. Alpha 10 preserves its runtime code and restores permanent release signing.
 
@@ -48,3 +48,6 @@ Explicit hyphenated lexical units are normalized at the native reader TextSegmen
 
 ## Alpha 18 — native dictionary color precedence
 Alpha 17 user tests: one-tap selection, learned state on reopen and restart, and fast saved definitions passed; immediate green/yellow transitions failed. Verified original cn8.transient dictionary-match branch constructs ag9.var native span before learned-state check; ordinary-word branch at 0x261 checks n86.extends. Alpha 18 hooks bg9.updateDrawState for dictionary-category reader compounds, checks the exact native selection key against native learned state and uses native learned color only when true. False/null retains the original native paint. Weak view registry invalidates drawn compound views on native learned-state changes even when no overlay exists. Does not change clickable span category, text, dictionary records, statistics or learned keys. Existing overlay retained for other phrases. Device integration and color transitions require validation; no claim that all native refresh paths are covered.
+
+## Alpha 19 — correction-aware native refresh
+The user clarified that native compounds and originally hyphenated words work; the defect is specific to manually corrected text. Native ci9.permits calls cn8.sealed, which checks the raw imported paragraph for the changed key before rendering. Repair only the missed corrected-key branch, invoking the original renderer with raw text and native item/index so the existing overlay is applied exactly once. Disable Alpha 17 generic segmentation override. Retain Alpha 18 color precedence changes, original dictionary and learned data. Whole-book frequency index remains unmodified. Device validation required.

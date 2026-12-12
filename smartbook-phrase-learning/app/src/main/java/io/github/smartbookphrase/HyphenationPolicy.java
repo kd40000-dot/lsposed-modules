@@ -58,6 +58,21 @@ public final class HyphenationPolicy {
                 cp == 0x2010 || cp == 0x2011 || cp == '\'' || cp == 0x2019 || cp == '_';
     }
 
+    /** Mirror native case-insensitive substring refresh gate, but only repair
+     * a miss introduced by a separator correction. Empty keys already cause
+     * a native full refresh; existing words continue through the original path. */
+    public static boolean needsCorrectedRefresh(String raw,String corrected,String key) {
+        return raw!=null && corrected!=null && raw.length()==corrected.length() &&
+            !raw.equals(corrected) && key!=null && !key.isEmpty() &&
+            !containsIgnoreCase(raw,key) && containsIgnoreCase(corrected,key);
+    }
+
+    private static boolean containsIgnoreCase(String text,String key) {
+        for(int i=0;i<=text.length()-key.length();i++)
+            if(text.regionMatches(true,i,key,0,key.length()))return true;
+        return false;
+    }
+
     public static boolean matches(String text, int start, String from) {
         if (text == null || from == null || from.isEmpty() || start < 0 ||
                 start > text.length() - from.length()) return false;
