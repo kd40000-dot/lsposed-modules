@@ -114,7 +114,8 @@ final class PhraseHighlights {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     if (param.hasThrowable()) return;
                     try {
-                        if (PhraseHighlightPolicy.isHighlightable((String) p.changedText.get(param.thisObject))) {
+                        if (PhraseHighlightPolicy.isHighlightable((String) p.changedText.get(param.thisObject)) ||
+                            ConstructionPolicy.isKey((String) p.changedText.get(param.thisObject))) {
                             p.queueRefresh();
                             // p86 returns tyc only after updating x86.null and publishing
                             // the native learned-state event. A suspended invocation is
@@ -290,6 +291,7 @@ final class PhraseHighlights {
             text.setSpan(new LearnedPhraseSpan(color), m.start, m.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         if (old.length != 0 || !valid.isEmpty()) view.invalidate();
+        ConstructionLearning.render(view,repo,r.language,color,learnedState);
         if (!valid.isEmpty() || old.length != 0) diag("Reader compound highlights: " + valid.size() + ", native-key ranges="+nativeMatches+", color=0x" + Integer.toHexString(color));
     }
 

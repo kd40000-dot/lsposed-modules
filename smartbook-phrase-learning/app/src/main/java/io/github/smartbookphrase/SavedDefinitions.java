@@ -48,6 +48,30 @@ import de.robv.android.xposed.XposedBridge;
  * opens a separate DB, or inserts saved definitions into remote translation history.
  */
 final class SavedDefinitions {
+    private static volatile SavedDefinitions activeConstructionLookup;
+    static long constructionEpoch(){
+        SavedDefinitions f=activeConstructionLookup;
+        return f==null?-1:f.dictionaryEpoch.get();
+    }
+    // Called only on the construction worker. Return null if native data is unavailable.
+    static Boolean hasConstructionCard(String key,String source,String target)throws Exception{
+        SavedDefinitions f=activeConstructionLookup;
+        if(f==null || !ConstructionPolicy.isKey(key))return null;
+        Object provider=f.provider.get();
+        if(provider==null)return null;
+        Object dao=f.providerGet.invoke(provider);
+        if(!f.dao.isInstance(dao))return null;
+        Object queries=f.getQueries.invoke(dao);
+        Object container=f.wordQueries.get(f.wrapperDb.get(queries));
+        Object query=f.queryConstructor.newInstance(container,source,
+            SavedDefinitionPolicy.key(key),f.mapperConstructor.newInstance((byte)29));
+        for(Object card:(List<?>)f.execute.invoke(query)){
+            if(SavedDefinitionPolicy.matches(key,source,target,(String)f.cardWord.get(card),
+                (String)f.cardSource.get(card),(String)f.cardTarget.get(card),
+                f.cardDeleted.getLong(card)!=0))return true;
+        }
+        return false;
+    }
     private static final String MANUAL="Generate AI translation";
     private static final String PREFER="prefer_saved_definitions";
     private static final String SETTINGS="smartbook_phrase_reader_v1";
@@ -178,6 +202,7 @@ final class SavedDefinitions {
             feature.installReaderPreference();
             feature.installTranslatorAudit(loader);
             feature.installNativeAccent();
+            activeConstructionLookup=feature;
         }catch(Throwable t){
             for(int i=hooks.size()-1;i>=0;i--)try{hooks.get(i).unhook();}catch(Throwable ignored){}
             XposedBridge.log("[SmartBookPhrase] Saved definitions unavailable: "+t.getClass().getSimpleName());
@@ -405,6 +430,7 @@ final class SavedDefinitions {
 
     private void invalidate(){
         dictionaryEpoch.incrementAndGet();
+        ConstructionLearning.refreshAll();
         // Keep weak identity markers so a superseded early result can be recognized and re-queried.
     }
 

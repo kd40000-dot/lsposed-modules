@@ -111,7 +111,7 @@ public final class PhraseModule implements IXposedHookLoadPackage {
                     try {
                         if (p.args[0] == null) return;
                         String text = (String) selected.get(p.args[0]);
-                        boolean phrase = PhrasePolicy.isPhrase(text);
+                        boolean phrase = (PhrasePolicy.isPhrase(text) || ConstructionPolicy.isKey(text));
                         if (foregroundReader.get() != null) diag("Native binder reached: phrase=" + phrase);
                         if (!phrase) return;
                         View view = (View) itemView.get(p.thisObject);
@@ -154,12 +154,13 @@ public final class PhraseModule implements IXposedHookLoadPackage {
             }));
             installAdapterHooks(loader, itemClass, selected, binderClass, learnedView, record,
                     languageClass, hooks);
-            log("Alpha 19 reader hooks installed (Smart Book 3.6 / 1804)");
+            log("Alpha 20 reader hooks installed (Smart Book 3.6 / 1804)");
             PhraseHighlights.install(loader);
             ReaderHyphenation.install(loader);
             // Alpha 19: native compounds already work. Do not install the generic
             // segmentation/predicate override introduced experimentally in Alpha 17.
             SavedDefinitions.install(loader, lp.appInfo.sourceDir);
+            ConstructionLearning.install(loader);
         } catch (Throwable t) {
             for (int i = hooks.size() - 1; i >= 0; i--) {
                 try { hooks.get(i).unhook(); } catch (Throwable ignored) {}
@@ -232,7 +233,7 @@ public final class PhraseModule implements IXposedHookLoadPackage {
                         Object adapter = p.getResult();
                         String text = result == ai ? (String) aiText.get(adapter) :
                                 (String) selected.get((result == translation ? xmItem : plItem).get(adapter));
-                        boolean phrase = PhrasePolicy.isPhrase(text);
+                        boolean phrase = (PhrasePolicy.isPhrase(text) || ConstructionPolicy.isKey(text));
                         diag("Reader adapter " + result.getSimpleName() + ": phrase=" + phrase);
                         if (!phrase) return;
                         if (result == paragraphs) {
