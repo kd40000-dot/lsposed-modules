@@ -30,6 +30,11 @@ public final class SavedDefinitionPolicyTest {
                 new Entry("road","Tôi đi trên đường."),new Entry("sugar","Tôi ăn đường."),new Entry(" ",null))));
         eq(Collections.singletonList("  to call  "),SavedDefinitionPolicy.rows(Collections.singletonList(new Entry("  to call  ",null))));
         eq(Collections.emptyList(),SavedDefinitionPolicy.rows(Collections.singletonList(new Entry("",null))));
+        eq("sugar\n\nroad",SavedDefinitionPolicy.definitionText(Arrays.asList(
+            new Entry("sugar","a"),new Entry("road","b"),new Entry("sugar","a"))));
+        eq("  to call  ",SavedDefinitionPolicy.definitionText(Collections.singletonList(new Entry("  to call  ","context"))));
+        eq(2,SavedDefinitionPolicy.distinctEntries(Arrays.asList(new Entry("same","one"),new Entry("same","two"),new Entry("same","one"))).size());
+        eq("",SavedDefinitionPolicy.definitionText(Collections.singletonList(new Entry(" ",null))));
         System.out.println("PASS: "+checks+" saved-definition policy checks");
     }
 }

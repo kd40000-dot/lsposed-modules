@@ -5,7 +5,17 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.SpannableString;
+import android.text.SpannableStringBuilder;
+import android.text.TextPaint;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.method.MovementMethod;
+import android.os.SystemClock;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import android.text.Spanned;
 import android.text.method.LinkMovementMethod;
 import android.text.style.ClickableSpan;
@@ -42,6 +52,26 @@ final class SavedDefinitions {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final AtomicInteger diagnostics=new AtomicInteger();
     private volatile WeakReference<Object> provider=new WeakReference<>(null);
+    // Only the early native result identity is shared across threads. No persistent dictionary cache.
+    private volatile WeakReference<Activity> foregroundReader=new WeakReference<>(null);
+    private final Map<Object,Handoff> handoffs=Collections.synchronizedMap(new WeakHashMap<>());
+    private final AtomicLong dictionaryEpoch=new AtomicLong();
+    private final Map<String,Long> manualBypass=new ConcurrentHashMap<>();
+    private final WeakHashMap<TextView,MovementMethod> movement=new WeakHashMap<>();
+    private final WeakHashMap<Object,Set<Integer>> manualTabs=new WeakHashMap<>();
+    private static final long HANDOFF_MS=2000;
+    private static final class Handoff {
+        final String word,source,target;
+        final List<SavedDefinitionPolicy.Entry> entries;
+        final long epoch,time;
+        Handoff(String w,String s,String t,List<SavedDefinitionPolicy.Entry> e,long epoch){
+            word=w;source=s;target=t;entries=e;this.epoch=epoch;time=SystemClock.elapsedRealtime();
+        }
+        boolean valid(String w,String s,String t,long generation){
+            return epoch==generation && SystemClock.elapsedRealtime()-time<=HANDOFF_MS &&
+                SavedDefinitionPolicy.key(word).equals(SavedDefinitionPolicy.key(w)) && source.equals(s) && target.equals(t);
+        }
+    }
     // All UI and request maps are main-thread confined.
     private final WeakHashMap<View,Request> current=new WeakHashMap<>();
     private final WeakHashMap<Object,Request> savedAdapters=new WeakHashMap<>();
@@ -64,6 +94,11 @@ final class SavedDefinitions {
         final boolean nativeSuppressed;
         boolean completed;
         List<CharSequence> savedRows;
+        List<SavedDefinitionPolicy.Entry> entries=Collections.emptyList();
+        final Set<Integer> expanded=new HashSet<>();
+        final long started=SystemClock.elapsedRealtime();
+        long epoch;
+        boolean earlyResult;
         Request(Object fragment,View page,View root,Object adapter,Object providerChoice,Object selection,Object mode,
                 int index,String word,String source,String target,boolean nativeSuppressed) {
             this.fragment=new WeakReference<>(fragment);
@@ -125,11 +160,16 @@ final class SavedDefinitions {
             }));
             Method bind=method(type(loader,"pl"),"onBindViewHolder",type(loader,"androidx.recyclerview.widget.COM3"),int.class);
             hooks.add(XposedBridge.hookMethod(bind,new XC_MethodHook(){
+                @Override protected void beforeHookedMethod(MethodHookParam p){
+                    try{feature.restoreMovement(p);}catch(Throwable ignored){}
+                }
                 @Override protected void afterHookedMethod(MethodHookParam p){
                     try{feature.bindSavedRow(p);}catch(Throwable t){feature.log("Saved row binding skipped: "+t.getClass().getSimpleName());}
                 }
             }));
-            XposedBridge.log("[SmartBookPhrase] Alpha 13 dictionary-first translation hooks installed");
+            XposedBridge.log("[SmartBookPhrase] Alpha 14 dictionary-first translation hooks installed");
+            // Optional early path is isolated: a mapping failure must not uninstall Alpha 13's proven hooks.
+            feature.installEarly(loader);
         }catch(Throwable t){
             for(int i=hooks.size()-1;i>=0;i--)try{hooks.get(i).unhook();}catch(Throwable ignored){}
             XposedBridge.log("[SmartBookPhrase] Saved definitions unavailable: "+t.getClass().getSimpleName());
@@ -172,6 +212,119 @@ final class SavedDefinitions {
             repoProvider.getType()!=dbProvider || cardDeleted.getType()!=long.class ||
             adapterHeader.getType()!=boolean.class || bodyText.getType()!=TextView.class)
             throw new IllegalStateException("Dictionary signatures changed");
+    }
+
+    private void installEarly(ClassLoader l){
+        List<XC_MethodHook.Unhook> early=new ArrayList<>();
+        try{
+            Class<?> task=type(l,"dmc"), result=type(l,"nxa"), payload=type(l,"h4c"),
+                format=type(l,"r4c"), nativeFormat=type(l,"fnc"), action=type(l,"anc");
+            Field state=field(task,"crossinline"), word=field(task,"val"), languages=field(task,"goto"),
+                modes=field(task,"when"), scope=field(task,"switch"), choices=field(task,"typealias");
+            Method mapProvider=method(type(l,"ey3"),"case",nativeFormat), id=format.getMethod("getId");
+            Constructor<?> makePayload=payload.getDeclaredConstructor(String.class,format);
+            Constructor<?> makeResult=result.getDeclaredConstructor(Object.class,String.class,String.class);
+            makePayload.setAccessible(true);makeResult.setAccessible(true);
+            if(state.getType()!=byte.class || word.getType()!=String.class || scope.getType()!=action ||
+                !List.class.isAssignableFrom(choices.getType()) || mapProvider.getReturnType()!=providerType)
+                throw new IllegalStateException("Early signatures changed");
+            early.add(XposedBridge.hookMethod(Activity.class.getDeclaredMethod("onResume"),new XC_MethodHook(){
+                @Override protected void afterHookedMethod(MethodHookParam p){
+                    Activity a=(Activity)p.thisObject;
+                    foregroundReader=new WeakReference<>(reader.isInstance(a)?a:null);
+                }
+            }));
+            early.add(XposedBridge.hookMethod(Activity.class.getDeclaredMethod("onPause"),new XC_MethodHook(){
+                @Override protected void beforeHookedMethod(MethodHookParam p){
+                    if(foregroundReader.get()==p.thisObject)foregroundReader=new WeakReference<>(null);
+                }
+            }));
+            // Invalidate handoffs on known native dictionary writes, including coroutine resumes.
+            for(Method m:dao.getDeclaredMethods()){
+                String n=m.getName();
+                if(n.equals("fun") || n.equals("strictfp") || n.equals("transient") || n.equals("continue") ||
+                    n.equals("permits") || n.equals("abstract") || n.equals("assert")){
+                    early.add(XposedBridge.hookMethod(m,new XC_MethodHook(){
+                        @Override protected void beforeHookedMethod(MethodHookParam p){invalidate();}
+                        @Override protected void afterHookedMethod(MethodHookParam p){invalidate();}
+                    }));
+                }
+            }
+            early.add(XposedBridge.hookMethod(method(task,"invokeSuspend",Object.class),new XC_MethodHook(){
+                @Override protected void beforeHookedMethod(MethodHookParam p){
+                    try{
+                        // dmc is the native IO translation coroutine. Never do DB work on the UI thread
+                        // or replace a suspended/resuming native request.
+                        if(Looper.myLooper()==Looper.getMainLooper() || state.getByte(p.thisObject)!=0)return;
+                        Activity owner=foregroundReader.get();
+                        if(owner==null || owner.isFinishing() || owner.isDestroyed() ||
+                            !owner.getSharedPreferences(SETTINGS,Context.MODE_PRIVATE).getBoolean(PREFER,true))return;
+                        Object kind=scope.get(p.thisObject), mode=modes.get(p.thisObject);
+                        if(!(kind instanceof Enum) || mode==null)return;
+                        String scopeName=((Enum<?>)kind).name();
+                        if(!"Word".equals(scopeName) && !"Selection".equals(scopeName))return;
+                        if(!SavedDefinitionPolicy.translationTab((String)modeId.get(mode),
+                                custom.isInstance(mode)?(String)customTitle.get(mode):null))return;
+                        String w=(String)word.get(p.thisObject);
+                        Object pair=languages.get(p.thisObject);
+                        if(pair==null || SavedDefinitionPolicy.key(w).isEmpty() || w.length()>3000)return;
+                        String s=(String)sourceLanguage.get(pair),t=(String)targetLanguage.get(pair);
+                        if(s==null || t==null)return;
+                        if(bypassActive(w,s,t)){log("Dictionary-first early: manual override");return;}
+                        List<?> providers=(List<?>)choices.get(p.thisObject);
+                        if(providers==null || providers.isEmpty())return;
+                        Object first=providers.get(0);
+                        if(!providerType.isInstance(first))return;
+                        String name=((Enum<?>)first).name();
+                        if("Share".equals(name)||"External".equals(name)||"CustomAi".equals(name))return;
+                        Object selectedFormat=null;
+                        for(Object f:format.getEnumConstants()){
+                            if(mapProvider.invoke(null,f)==first){selectedFormat=f;break;}
+                        }
+                        if(selectedFormat==null){log("Dictionary-first early: no native provider format");return;}
+                        Object nativeProvider=provider.get();
+                        if(nativeProvider==null)return;
+                        long start=SystemClock.elapsedRealtime(), generation=dictionaryEpoch.get();
+                        Object activeDao=providerGet.invoke(nativeProvider);
+                        if(!dao.isInstance(activeDao))return;
+                        List<SavedDefinitionPolicy.Entry> entries=lookup(activeDao,w,s,t);
+                        if(entries.isEmpty() || generation!=dictionaryEpoch.get() || foregroundReader.get()!=owner ||
+                            bypassActive(w,s,t))return;
+                        // Use the provider's actual native result format, verified by the app's own mapper.
+                        // dmc normally returns nxa and writes remote history inside its body; we bypass
+                        // that body on a local hit. The result is only passed to native reader UI state.
+                        String text=SavedDefinitionPolicy.definitionText(entries);
+                        Object nativeResult=makeResult.newInstance(makePayload.newInstance(text,selectedFormat),
+                            w,(String)id.invoke(selectedFormat));
+                        handoffs.put(nativeResult,new Handoff(w,s,t,entries,generation));
+                        p.setResult(nativeResult);
+                        log("Dictionary-first early: local hit before native translation; queryMs="+
+                            (SystemClock.elapsedRealtime()-start));
+                    }catch(Throwable t){log("Dictionary-first early fallback: "+t.getClass().getSimpleName());}
+                }
+            }));
+            log("Dictionary-first early IO path installed");
+        }catch(Throwable t){
+            for(int i=early.size()-1;i>=0;i--)try{early.get(i).unhook();}catch(Throwable ignored){}
+            log("Dictionary-first early path unavailable: "+t.getClass().getSimpleName());
+        }
+    }
+
+    private void invalidate(){
+        dictionaryEpoch.incrementAndGet();
+        // Keep weak identity markers so a superseded early result can be recognized and re-queried.
+    }
+
+    private static String bypassKey(String w,String s,String t){
+        return s+"\u0000"+t+"\u0000"+SavedDefinitionPolicy.key(w);
+    }
+
+    private boolean bypassActive(String w,String s,String t){
+        String key=bypassKey(w,s,t);
+        Long until=manualBypass.get(key);
+        if(until==null)return false;
+        if(until>=SystemClock.elapsedRealtime())return true;
+        manualBypass.remove(key,until);return false;
     }
 
     private void intercept(XC_MethodHook.MethodHookParam p)throws Throwable{
@@ -232,6 +385,10 @@ final class SavedDefinitions {
         if(SavedDefinitionPolicy.key(word).isEmpty() || word.length()>3000 || source==null || target==null){
             log("Dictionary-first "+path+": invalid selection or languages");return false;
         }
+        // A manual override stays native on this selection/tab. Explicit provider dispatch
+        // is allowed to switch back to native; a new selection object resets the override.
+        Set<Integer> bypass=manualTabs.get(selection);
+        if(bypass!=null && bypass.contains(index)){log("Dictionary-first "+path+": manual tab bypass");return false;}
         Object existing=getAdapter.invoke(page);
         Request previous=current.get(page);
         if(!suppressNative && previous!=null && stillCurrent(previous)){
@@ -254,16 +411,25 @@ final class SavedDefinitions {
         }
         Request r=new Request(fragment,page,root,loading,choice,selection,mode,index,word,source,target,suppressNative);
         current.put(page,r);
+        r.epoch=dictionaryEpoch.get();
+        Handoff handoff=handoffs.get(selection);
+        r.earlyResult=handoff!=null;
+        if(handoff!=null && handoff.valid(word,source,target,r.epoch)){
+            finish(r,handoff.entries,"early handoff");
+            return true;
+        }
         log("Dictionary-first "+path+": lookup scheduled");
         main.postDelayed(()->finish(r,Collections.emptyList(),"lookup timeout"),2500);
         worker.execute(()->{
-            List<String> rows=Collections.emptyList();String reason="not saved";
+            List<SavedDefinitionPolicy.Entry> rows=Collections.emptyList();String reason="not saved";
+            long start=SystemClock.elapsedRealtime();
             try{
                 Object activeDao=providerGet.invoke(activeProvider);
-                if(dao.isInstance(activeDao)){rows=lookup(activeDao,r);if(!rows.isEmpty())reason="saved";}
+                if(dao.isInstance(activeDao)){rows=lookup(activeDao,r.word,r.source,r.target);if(!rows.isEmpty())reason="saved";}
                 else reason="unsupported dictionary backend";
             }catch(Throwable t){reason="lookup failed: "+t.getClass().getSimpleName();}
-            final List<String> found=rows;final String resultReason=reason;
+            final List<SavedDefinitionPolicy.Entry> found=rows;final String resultReason=reason;
+            log("Dictionary-first: queryMs="+(SystemClock.elapsedRealtime()-start));
             main.post(()->finish(r,found,resultReason));
         });
         return true;
@@ -279,16 +445,16 @@ final class SavedDefinitions {
         }else savedAdapters.remove(p.thisObject);
     }
 
-    private List<String> lookup(Object activeDao,Request request)throws Exception{
+    private List<SavedDefinitionPolicy.Entry> lookup(Object activeDao,String word,String source,String target)throws Exception{
         Object queries=getQueries.invoke(activeDao);
         Object container=wordQueries.get(wrapperDb.get(queries));
         // Reuse the exact selectByTextSourceLanguage query and mapper from d23.extends.
-        Object query=queryConstructor.newInstance(container,request.source,
-                SavedDefinitionPolicy.key(request.word),mapperConstructor.newInstance((byte)29));
+        Object query=queryConstructor.newInstance(container,source,
+                SavedDefinitionPolicy.key(word),mapperConstructor.newInstance((byte)29));
         List<?> cards=(List<?>)execute.invoke(query);
         List<SavedDefinitionPolicy.Entry> entries=new ArrayList<>();
         for(Object card:cards){
-            if(!SavedDefinitionPolicy.matches(request.word,request.source,request.target,
+            if(!SavedDefinitionPolicy.matches(word,source,target,
                 (String)cardWord.get(card),(String)cardSource.get(card),(String)cardTarget.get(card),
                 cardDeleted.getLong(card)!=0))continue;
             Object joined=withTranslations.invoke(queries,card);
@@ -305,7 +471,7 @@ final class SavedDefinitions {
                 entries.add(new SavedDefinitionPolicy.Entry(definition,example));
             }
         }
-        return SavedDefinitionPolicy.rows(entries);
+        return SavedDefinitionPolicy.distinctEntries(entries);
     }
 
     private boolean stillCurrent(Request r)throws Exception{
@@ -319,19 +485,23 @@ final class SavedDefinitions {
         return now==r.selection && r.word.equals(selectedText.invoke(now));
     }
 
-    private void finish(Request r,List<String> rows,String reason){
+    private void finish(Request r,List<SavedDefinitionPolicy.Entry> rows,String reason){
         if(r.completed)return;r.completed=true;
         try{
             if(!stillCurrent(r)){log("Dictionary-first: stale lookup discarded");return;}
             if(rows.isEmpty()){log("Dictionary-first fallback: "+reason);fallback(r);return;}
-            List<CharSequence> display=new ArrayList<>();
-            display.add("Saved dictionary definition"+(rows.size()>1?"s":""));
-            display.addAll(rows);display.add(MANUAL);
+            if(r.epoch!=dictionaryEpoch.get()){
+                log("Dictionary-first: dictionary changed during lookup");fallback(r);return;
+            }
+            r.entries=rows;
+            // A single native body row avoids the repeated row padding and full-size labels.
+            List<CharSequence> display=Collections.singletonList(SavedDefinitionPolicy.definitionText(rows));
             Object adapter=r.adapter.get();
             r.savedRows=display;
             savedAdapters.put(adapter,r);
             setRows.invoke(adapter,display);
-            log("Dictionary-first: saved definitions displayed");
+            log("Dictionary-first: saved definitions displayed; path="+reason+
+                "; panelMs="+(SystemClock.elapsedRealtime()-r.started));
         }catch(Throwable t){
             log("Dictionary-first presentation failed: "+t.getClass().getSimpleName());
             try{if(stillCurrent(r))fallback(r);}catch(Throwable ignored){}
@@ -339,44 +509,93 @@ final class SavedDefinitions {
     }
 
     private void fallback(Request r)throws Throwable{
-        if(r.nativeSuppressed){nativeTranslation(r);return;}
+        if(r.nativeSuppressed || r.earlyResult){nativeTranslation(r,false);return;}
         View page=r.page.get();Object adapter=r.adapter.get();
         if(page!=null && current.get(page)==r)current.remove(page);
         if(adapter!=null)savedAdapters.remove(adapter);
         // Initial path already has its original native rows; never duplicate its request.
     }
 
-    private void nativeTranslation(Request r)throws Throwable{
+    private void nativeTranslation(Request r,boolean manual)throws Throwable{
         View page=r.page.get();Object fragment=r.fragment.get(),adapter=r.adapter.get();
         if(page==null || fragment==null)return;
         current.remove(page);
         if(adapter!=null)savedAdapters.remove(adapter);
-        // Bypass only this interception. Original provider selection and native cache
-        // behavior remain in effect. Does not write any dictionary data.
+        // The native request is asynchronous, so a thread-local bypass would not work.
+        // Mark this exact word/language pair briefly; expire rather than keep a dictionary cache.
+        if(manual)manualTabs.computeIfAbsent(r.selection,k->new HashSet<>()).add(r.index);
+        long now=SystemClock.elapsedRealtime();
+        manualBypass.entrySet().removeIf(e->e.getValue()<now);
+        manualBypass.put(bypassKey(r.word,r.source,r.target),now+15000);
         XposedBridge.invokeOriginalMethod(dispatch,fragment,new Object[]{r.providerChoice,r.index});
+    }
+
+    private void restoreMovement(XC_MethodHook.MethodHookParam p)throws Exception{
+        if(!bodyHolder.isInstance(p.args[0]))return;
+        TextView view=(TextView)bodyText.get(p.args[0]);
+        if(movement.containsKey(view))view.setMovementMethod(movement.remove(view));
     }
 
     private void bindSavedRow(XC_MethodHook.MethodHookParam p)throws Exception{
         Request r=savedAdapters.get(p.thisObject);
         if(r==null || p.hasThrowable() || !bodyHolder.isInstance(p.args[0]) || !stillCurrent(r))return;
         int index=(Integer)p.args[1]-(adapterHeader.getBoolean(p.thisObject)?1:0);
-        List<?> rows=(List<?>)adapterRows.get(p.thisObject);
-        if(index<0 || index>=rows.size())return;
+        if(index!=0)return;
         TextView view=(TextView)bodyText.get(p.args[0]);
-        if(index!=rows.size()-1){
-            // Preserve exact saved spelling/punctuation rather than running markdown
-            // or an AI parser over user-entered text.
-            view.setText((CharSequence)rows.get(index));
-            return;
-        }
-        SpannableString link=new SpannableString(MANUAL);
-        link.setSpan(new ClickableSpan(){
-            @Override public void onClick(View clicked){
-                try{if(stillCurrent(r))nativeTranslation(r);}
-                catch(Throwable t){log("Manual translation failed: "+t.getClass().getSimpleName());}
+        renderSaved(view,r);
+    }
+
+    private void renderSaved(TextView view,Request r){
+        SpannableStringBuilder text=new SpannableStringBuilder();
+        int captionColor=view.getTextColors().getDefaultColor();
+        int accent=view.getLinkTextColors().getDefaultColor();
+        int muted=(captionColor&0x00ffffff)|0xaa000000;
+        int start=text.length();
+        text.append(r.entries.size()>1?"Saved dictionary definitions":"Saved dictionary definition");
+        small(text,start,muted,0.64f);
+        for(int i=0;i<r.entries.size();i++){
+            SavedDefinitionPolicy.Entry entry=r.entries.get(i);
+            text.append("\n\n");
+            if(r.entries.size()>1)text.append(Integer.toString(i+1)).append(". ");
+            text.append(entry.definition);
+            if(entry.context!=null && !entry.context.trim().isEmpty()){
+                text.append("\n");start=text.length();
+                final int item=i;
+                boolean open=r.expanded.contains(item);
+                text.append(open?"Saved context ▴":"Saved context ▾");
+                action(text,start,accent,()->{
+                    try{
+                        if(!stillCurrent(r))return;
+                        if(!r.expanded.remove(item))r.expanded.add(item);
+                        renderSaved(view,r);
+                    }catch(Throwable t){log("Saved context toggle failed: "+t.getClass().getSimpleName());}
+                });
+                if(open){
+                    text.append("\n");start=text.length();
+                    text.append(entry.context);small(text,start,muted,0.78f);
+                }
             }
-        },0,link.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        view.setText(link);view.setMovementMethod(LinkMovementMethod.getInstance());
+        }
+        text.append("\n\n");start=text.length();text.append(MANUAL);
+        action(text,start,accent,()->{
+            try{if(stillCurrent(r))nativeTranslation(r,true);}
+            catch(Throwable t){log("Manual translation failed: "+t.getClass().getSimpleName());}
+        });
+        if(!movement.containsKey(view))movement.put(view,view.getMovementMethod());
+        view.setText(text);view.setMovementMethod(LinkMovementMethod.getInstance());
+    }
+
+    private static void small(SpannableStringBuilder text,int start,int color,float scale){
+        text.setSpan(new RelativeSizeSpan(scale),start,text.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        text.setSpan(new ForegroundColorSpan(color),start,text.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    private static void action(SpannableStringBuilder text,int start,int color,Runnable click){
+        small(text,start,color,0.72f);
+        text.setSpan(new ClickableSpan(){
+            @Override public void onClick(View clicked){click.run();}
+            @Override public void updateDrawState(TextPaint ds){ds.setColor(color);ds.setUnderlineText(false);}
+        },start,text.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
     private static boolean checkDex(String apk,String entry,String hash)throws Exception{
@@ -394,5 +613,5 @@ final class SavedDefinitions {
     private static Method method(Class<?> owner,String name,Class<?>...args)throws Exception{
         Method m=owner.getDeclaredMethod(name,args);m.setAccessible(true);return m;
     }
-    private void log(String message){if(diagnostics.getAndIncrement()<120)XposedBridge.log("[SmartBookPhrase] "+message);}
+    private void log(String message){if(diagnostics.getAndIncrement()<500)XposedBridge.log("[SmartBookPhrase] "+message);}
 }

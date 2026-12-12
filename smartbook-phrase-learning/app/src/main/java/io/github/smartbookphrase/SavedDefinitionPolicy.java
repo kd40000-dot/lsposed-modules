@@ -35,6 +35,30 @@ public final class SavedDefinitionPolicy {
         }
     }
 
+    public static List<Entry> distinctEntries(List<Entry> entries) {
+        List<Entry> result=new ArrayList<>();
+        for(Entry entry:entries){
+            if(entry==null || entry.definition==null || entry.definition.trim().isEmpty())continue;
+            boolean duplicate=false;
+            for(Entry previous:result){
+                if(previous.definition.equals(entry.definition) && java.util.Objects.equals(previous.context,entry.context)){
+                    duplicate=true;break;
+                }
+            }
+            if(!duplicate)result.add(entry);
+        }
+        return java.util.Collections.unmodifiableList(result);
+    }
+
+    public static String definitionText(List<Entry> entries) {
+        StringBuilder text=new StringBuilder();
+        for(Entry entry:distinctEntries(entries)){
+            if(text.length()>0)text.append("\n\n");
+            text.append(entry.definition);
+        }
+        return text.toString();
+    }
+
     /** Preserve literal saved text, separate distinct contexts, omit only blank definitions. */
     public static List<String> rows(List<Entry> entries) {
         Set<String> result=new LinkedHashSet<>();
