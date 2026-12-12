@@ -33,9 +33,40 @@ jobs:
           test -f "$SDK/platforms/android-35/android.jar"
           test -x "$SDK/build-tools/35.0.0/aapt2"
       - run: sh tests/run.sh
-      - run: gradle --no-daemon :app:assembleDebug
+      - run: gradle --no-daemon :app:assembleRelease
+      - name: Permanently sign and verify APK
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.SMARTBOOK_SIGNING_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.SMARTBOOK_SIGNING_PASSWORD }}
+          EXPECTED_SHA256: ${{ vars.SMARTBOOK_SIGNING_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEYSTORE_B64" || -z "$KEYSTORE_PASSWORD" || ! "$EXPECTED_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::Permanent signing secrets or certificate fingerprint are missing. Configure them before publishing."
+            exit 1
+          fi
+          umask 077
+          KS="$(mktemp "$RUNNER_TEMP/smartbook-signing.XXXXXX")"
+          trap 'rm -f "$KS"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KS"
+          unset KEYSTORE_B64
+          SDK="$ANDROID_HOME/build-tools/35.0.0"
+          UNSIGNED=app/build/outputs/apk/release/app-release-unsigned.apk
+          "$SDK/zipalign" -f -P 16 4 "$UNSIGNED" "$RUNNER_TEMP/smartbook-aligned.apk"
+          mkdir -p dist
+          "$SDK/apksigner" sign --ks "$KS" --ks-type PKCS12 --ks-key-alias smartbook-phrase \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
+            --out dist/SmartBookPhrase-alpha8.apk "$RUNNER_TEMP/smartbook-aligned.apk"
+          unset KEYSTORE_PASSWORD
+          "$SDK/zipalign" -c -P 16 4 dist/SmartBookPhrase-alpha8.apk
+          CERTS=$("$SDK/apksigner" verify --verbose --print-certs dist/SmartBookPhrase-alpha8.apk)
+          printf '%s\n' "$CERTS"
+          ACTUAL=$(printf '%s\n' "$CERTS" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          [[ "${ACTUAL,,}" == "${EXPECTED_SHA256,,}" ]]
+          echo "Verified permanent signing certificate."
       - uses: actions/upload-artifact@v4
         with:
-          name: SmartBookPhrase-alpha7-debug
-          path: smartbook-phrase-learning/app/build/outputs/apk/debug/app-debug.apk
+          name: SmartBookPhrase-alpha8-signed
+          path: smartbook-phrase-learning/dist/SmartBookPhrase-alpha8.apk
           if-no-files-found: error
