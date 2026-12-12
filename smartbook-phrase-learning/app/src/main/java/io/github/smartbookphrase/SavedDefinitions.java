@@ -45,10 +45,10 @@ final class SavedDefinitions {
     // All UI and request maps are main-thread confined.
     private final WeakHashMap<View,Request> current=new WeakHashMap<>();
     private final WeakHashMap<Object,Request> savedAdapters=new WeakHashMap<>();
-    private final Class<?> reader,custom,dao,bodyHolder;
+    private final Class<?> reader,custom,dao,bodyHolder,panelAdapter,providerType;
     private final Method dispatch, selected, selectedText, requestData, fragmentActivity, fragmentView,
         adapterFactory, setRows, setAdapter, getAdapter, providerGet, getQueries, execute, withTranslations;
-    private final Field repoProvider,tabPairs,pairFirst,pager,pages,modeId,customTitle,
+    private final Field repoProvider,tabPairs,pairFirst,pairSecond,pager,pages,modeId,customTitle,
         requestLanguage,sourceLanguage,targetLanguage,wrapperDb,wordQueries,
         cardWord,cardSource,cardTarget,cardDeleted,cardContext,cardContextTranslation,
         joinedTranslations,translationText,translationContext,bodyText,adapterHeader,adapterRows;
@@ -61,15 +61,17 @@ final class SavedDefinitions {
         final Object providerChoice,selection,mode;
         final int index;
         final String word,source,target;
+        final boolean nativeSuppressed;
         boolean completed;
+        List<CharSequence> savedRows;
         Request(Object fragment,View page,View root,Object adapter,Object providerChoice,Object selection,Object mode,
-                int index,String word,String source,String target) {
+                int index,String word,String source,String target,boolean nativeSuppressed) {
             this.fragment=new WeakReference<>(fragment);
             this.page=new WeakReference<>(page);
             this.root=new WeakReference<>(root);
             this.adapter=new WeakReference<>(adapter);
             this.providerChoice=providerChoice;this.selection=selection;this.mode=mode;
-            this.index=index;this.word=word;this.source=source;this.target=target;
+            this.index=index;this.word=word;this.source=source;this.target=target;this.nativeSuppressed=nativeSuppressed;
         }
     }
 
@@ -89,7 +91,10 @@ final class SavedDefinitions {
                 @Override protected void afterHookedMethod(MethodHookParam p) {
                     try {
                         Object repo=repository.isInstance(p.thisObject)?p.thisObject:envRepo.get(p.thisObject);
-                        if(repository.isInstance(repo))feature.provider=new WeakReference<>(feature.repoProvider.get(repo));
+                        if(repository.isInstance(repo)){
+                            Object candidate=feature.repoProvider.get(repo);
+                            if(candidate!=null){feature.provider=new WeakReference<>(candidate);feature.log("Dictionary-first: native provider captured");}
+                        }
                     }catch(Throwable t){feature.log("Dictionary provider capture failed: "+t.getClass().getSimpleName());}
                 }
             };
@@ -100,13 +105,31 @@ final class SavedDefinitions {
                     try{feature.intercept(p);}catch(Throwable t){feature.log("Dictionary-first fallback: "+t.getClass().getSimpleName());}
                 }
             }));
+            // A preloaded translation can be installed directly in onViewCreated
+            // without calling companion; keep its native rows until a lookup hits.
+            Method opened=method(type(loader,"dlc"),"onViewCreated",View.class,android.os.Bundle.class);
+            hooks.add(XposedBridge.hookMethod(opened,new XC_MethodHook(){
+                @Override protected void afterHookedMethod(MethodHookParam p){
+                    if(p.hasThrowable())return;
+                    try{feature.initialPages(p.thisObject);}
+                    catch(Throwable t){feature.log("Dictionary-first initial panel failed: "+t.getClass().getSimpleName());}
+                }
+            }));
+            hooks.add(XposedBridge.hookMethod(feature.setRows,new XC_MethodHook(){
+                @Override protected void beforeHookedMethod(MethodHookParam p){
+                    // Ignore late native result updates only for a still-current
+                    // saved adapter. Manual override removes the guard first.
+                    try{feature.keepSavedRows(p);}
+                    catch(Throwable t){feature.log("Dictionary-first row guard failed: "+t.getClass().getSimpleName());}
+                }
+            }));
             Method bind=method(type(loader,"pl"),"onBindViewHolder",type(loader,"androidx.recyclerview.widget.COM3"),int.class);
             hooks.add(XposedBridge.hookMethod(bind,new XC_MethodHook(){
                 @Override protected void afterHookedMethod(MethodHookParam p){
                     try{feature.bindSavedRow(p);}catch(Throwable t){feature.log("Saved row binding skipped: "+t.getClass().getSimpleName());}
                 }
             }));
-            XposedBridge.log("[SmartBookPhrase] Alpha 12 dictionary-first translation hooks installed");
+            XposedBridge.log("[SmartBookPhrase] Alpha 13 dictionary-first translation hooks installed");
         }catch(Throwable t){
             for(int i=hooks.size()-1;i>=0;i--)try{hooks.get(i).unhook();}catch(Throwable ignored){}
             XposedBridge.log("[SmartBookPhrase] Saved definitions unavailable: "+t.getClass().getSimpleName());
@@ -122,7 +145,7 @@ final class SavedDefinitions {
             queryContainer=type(l,"cu0"),query=type(l,"iid"),mapper=type(l,"g5d"),
             card=type(l,"vhd"),joined=type(l,"ujd"),translation=type(l,"omd");
         reader=type(l,"com.kursx.smartbook.reader.ReaderActivity");
-        custom=type(l,"wk9");dao=type(l,"d23");bodyHolder=type(l,"f3c");
+        custom=type(l,"wk9");dao=type(l,"d23");bodyHolder=type(l,"f3c");panelAdapter=pl;this.providerType=providerType;
         dispatch=method(fragment,"companion",providerType,int.class);
         selected=method(fragment,"protected");selectedText=method(selection,"transient");
         requestData=method(fragment,"new");
@@ -135,7 +158,7 @@ final class SavedDefinitions {
         queryConstructor.setAccessible(true);
         mapperConstructor=mapper.getDeclaredConstructor(byte.class);mapperConstructor.setAccessible(true);
         execute=method(type(l,"q9f"),"else");withTranslations=method(queries,"continue",card);
-        tabPairs=field(fragment,"goto");pairFirst=field(pair,"inline");pager=field(fragment,"package");
+        tabPairs=field(fragment,"goto");pairFirst=field(pair,"inline");pairSecond=field(pair,"return");pager=field(fragment,"package");
         pages=field(pagerType,"transient");modeId=field(mode,"transient");customTitle=field(custom,"fun");
         requestLanguage=field(request,"fun");sourceLanguage=field(lang,"transient");targetLanguage=field(lang,"record");
         cardWord=field(card,"record");cardSource=field(card,"where");cardTarget=field(card,"public");
@@ -152,44 +175,86 @@ final class SavedDefinitions {
     }
 
     private void intercept(XC_MethodHook.MethodHookParam p)throws Throwable{
-        if(Looper.myLooper()!=Looper.getMainLooper())return;
-        Object fragment=p.thisObject;
-        Activity owner=(Activity)fragmentActivity.invoke(fragment);
-        if(owner==null || !reader.isInstance(owner) || owner.isFinishing() || owner.isDestroyed())return;
-        Object choice=p.args[0];
-        // Don't intercept share/external actions, or any of the nontranslation tabs.
-        if(!(choice instanceof Enum) || "Share".equals(((Enum<?>)choice).name()) ||
-                "External".equals(((Enum<?>)choice).name()))return;
-        int index=(Integer)p.args[1];
+        log("Dictionary-first: dispatch entered");
+        if(begin(p.thisObject,p.args[0],(Integer)p.args[1],true))p.setResult(null);
+    }
+
+    private void initialPages(Object fragment)throws Throwable{
+        if(Looper.myLooper()!=Looper.getMainLooper()){log("Dictionary-first: initial panel off main thread");return;}
         List<?> pairs=(List<?>)tabPairs.get(fragment);
-        List<?> recyclers=(List<?>)pages.get(pager.get(fragment));
-        if(index<0 || index>=pairs.size() || index>=recyclers.size())return;
+        if(pairs==null){log("Dictionary-first: initial tabs unavailable");return;}
+        log("Dictionary-first: initial panel opened; tabs="+pairs.size());
+        for(int i=0;i<pairs.size();i++){
+            try{begin(fragment,pairSecond.get(pairs.get(i)),i,false);}
+            catch(Throwable t){log("Dictionary-first initial tab failed: "+t.getClass().getSimpleName());}
+        }
+    }
+
+    private boolean begin(Object fragment,Object choice,int index,boolean suppressNative)throws Throwable{
+        String path=suppressNative?"dispatch":"initial";
+        if(Looper.myLooper()!=Looper.getMainLooper()){log("Dictionary-first "+path+": off main thread");return false;}
+        Activity owner=(Activity)fragmentActivity.invoke(fragment);
+        if(owner==null || !reader.isInstance(owner) || owner.isFinishing() || owner.isDestroyed()){
+            log("Dictionary-first "+path+": not active reader ("+(owner==null?"null":owner.getClass().getSimpleName())+")");return false;
+        }
+        List<?> pairs=(List<?>)tabPairs.get(fragment);
+        Object nativePager=pager.get(fragment);
+        List<?> recyclers=nativePager==null?null:(List<?>)pages.get(nativePager);
+        if(pairs==null || recyclers==null || index<0 || index>=pairs.size() || index>=recyclers.size()){
+            log("Dictionary-first "+path+": page unavailable");return false;
+        }
         Object mode=pairFirst.get(pairs.get(index));
-        if(mode==null)return;
+        if(mode==null){log("Dictionary-first "+path+": no tab mode");return false;}
         String id=(String)modeId.get(mode);
         String title=custom.isInstance(mode)?(String)customTitle.get(mode):null;
-        if(!SavedDefinitionPolicy.translationTab(id,title))return;
+        if(!SavedDefinitionPolicy.translationTab(id,title)){
+            // Do not log custom prompt contents or titles.
+            log("Dictionary-first "+path+": skipped nontranslation tab "+index+" (custom="+custom.isInstance(mode)+")");return false;
+        }
+        log("Dictionary-first "+path+": eligible translation tab "+index);
+        if(!providerType.isInstance(choice) || "Share".equals(((Enum<?>)choice).name()) ||
+                "External".equals(((Enum<?>)choice).name())){
+            log("Dictionary-first "+path+": unsupported translation provider");return false;
+        }
         View page=(View)recyclers.get(index), root=(View)fragmentView.invoke(fragment);
-        if(page==null || root==null)return;
-        // A newly dispatched request always invalidates an older pending one for this page.
-        current.remove(page);
+        if(page==null || root==null){log("Dictionary-first "+path+": view unavailable");return false;}
         SharedPreferences prefs=owner.getSharedPreferences(SETTINGS,Context.MODE_PRIVATE);
-        if(!prefs.getBoolean(PREFER,true))return;
+        if(!prefs.getBoolean(PREFER,true)){log("Dictionary-first "+path+": preference off");return false;}
         Object activeProvider=provider.get();
-        if(activeProvider==null){log("Dictionary-first: native dictionary provider unavailable");return;}
+        if(activeProvider==null){log("Dictionary-first "+path+": native dictionary provider unavailable");return false;}
         Object selection=selected.invoke(fragment);
-        if(selection==null)return;
+        if(selection==null){log("Dictionary-first "+path+": selection unavailable");return false;}
         String word=(String)selectedText.invoke(selection);
-        Object languages=requestLanguage.get(requestData.invoke(fragment));
-        String source=(String)sourceLanguage.get(languages), target=(String)targetLanguage.get(languages);
-        if(SavedDefinitionPolicy.key(word).isEmpty() || word.length()>3000 || source==null || target==null)return;
-        Object loading=adapterFactory.invoke(fragment,index,mode);
-        setRows.invoke(loading,Collections.singletonList(""));
-        setAdapter.invoke(page,loading);
-        Request r=new Request(fragment,page,root,loading,choice,selection,mode,index,word,source,target);
+        Object data=requestData.invoke(fragment);
+        Object languages=data==null?null:requestLanguage.get(data);
+        String source=languages==null?null:(String)sourceLanguage.get(languages);
+        String target=languages==null?null:(String)targetLanguage.get(languages);
+        if(SavedDefinitionPolicy.key(word).isEmpty() || word.length()>3000 || source==null || target==null){
+            log("Dictionary-first "+path+": invalid selection or languages");return false;
+        }
+        Object existing=getAdapter.invoke(page);
+        Request previous=current.get(page);
+        if(!suppressNative && previous!=null && stillCurrent(previous)){
+            log("Dictionary-first initial: existing request retained");return false;
+        }
+        Object loading;
+        if(suppressNative){
+            loading=adapterFactory.invoke(fragment,index,mode);
+            setRows.invoke(loading,Collections.singletonList(""));
+            setAdapter.invoke(page,loading);
+        }else{
+            // Initial native pages can use a non-pl adapter: don't replace their UI.
+            if(!panelAdapter.isInstance(existing)){
+                log("Dictionary-first initial: unsupported panel adapter");return false;
+            }
+            loading=existing;
+        }
+        if(previous!=null){
+            Object old=previous.adapter.get();if(old!=null)savedAdapters.remove(old);
+        }
+        Request r=new Request(fragment,page,root,loading,choice,selection,mode,index,word,source,target,suppressNative);
         current.put(page,r);
-        p.setResult(null);
-        // Timeout is a fallback, not a second request; late lookups cannot update a newer page.
+        log("Dictionary-first "+path+": lookup scheduled");
         main.postDelayed(()->finish(r,Collections.emptyList(),"lookup timeout"),2500);
         worker.execute(()->{
             List<String> rows=Collections.emptyList();String reason="not saved";
@@ -201,6 +266,17 @@ final class SavedDefinitions {
             final List<String> found=rows;final String resultReason=reason;
             main.post(()->finish(r,found,resultReason));
         });
+        return true;
+    }
+
+    private void keepSavedRows(XC_MethodHook.MethodHookParam p)throws Exception{
+        if(Looper.myLooper()!=Looper.getMainLooper())return;
+        Request r=savedAdapters.get(p.thisObject);
+        if(r==null || r.savedRows==null || p.args[0]==r.savedRows)return;
+        if(stillCurrent(r)){
+            p.setResult(null);
+            log("Dictionary-first: ignored late native rows");
+        }else savedAdapters.remove(p.thisObject);
     }
 
     private List<String> lookup(Object activeDao,Request request)throws Exception{
@@ -246,19 +322,28 @@ final class SavedDefinitions {
     private void finish(Request r,List<String> rows,String reason){
         if(r.completed)return;r.completed=true;
         try{
-            if(!stillCurrent(r))return;
-            if(rows.isEmpty()){log("Dictionary-first fallback: "+reason);nativeTranslation(r);return;}
+            if(!stillCurrent(r)){log("Dictionary-first: stale lookup discarded");return;}
+            if(rows.isEmpty()){log("Dictionary-first fallback: "+reason);fallback(r);return;}
             List<CharSequence> display=new ArrayList<>();
             display.add("Saved dictionary definition"+(rows.size()>1?"s":""));
             display.addAll(rows);display.add(MANUAL);
             Object adapter=r.adapter.get();
+            r.savedRows=display;
             savedAdapters.put(adapter,r);
             setRows.invoke(adapter,display);
             log("Dictionary-first: saved definitions displayed");
         }catch(Throwable t){
             log("Dictionary-first presentation failed: "+t.getClass().getSimpleName());
-            try{if(stillCurrent(r))nativeTranslation(r);}catch(Throwable ignored){}
+            try{if(stillCurrent(r))fallback(r);}catch(Throwable ignored){}
         }
+    }
+
+    private void fallback(Request r)throws Throwable{
+        if(r.nativeSuppressed){nativeTranslation(r);return;}
+        View page=r.page.get();Object adapter=r.adapter.get();
+        if(page!=null && current.get(page)==r)current.remove(page);
+        if(adapter!=null)savedAdapters.remove(adapter);
+        // Initial path already has its original native rows; never duplicate its request.
     }
 
     private void nativeTranslation(Request r)throws Throwable{
@@ -273,7 +358,7 @@ final class SavedDefinitions {
 
     private void bindSavedRow(XC_MethodHook.MethodHookParam p)throws Exception{
         Request r=savedAdapters.get(p.thisObject);
-        if(r==null || p.hasThrowable() || !bodyHolder.isInstance(p.args[0]))return;
+        if(r==null || p.hasThrowable() || !bodyHolder.isInstance(p.args[0]) || !stillCurrent(r))return;
         int index=(Integer)p.args[1]-(adapterHeader.getBoolean(p.thisObject)?1:0);
         List<?> rows=(List<?>)adapterRows.get(p.thisObject);
         if(index<0 || index>=rows.size())return;

@@ -1,0 +1,10 @@
+# Alpha 13: dictionary-first coverage correction
+
+## Evidence
+User device: Alpha 12 in-place upgrade passed, but exact saved definition failed. For rằng the reader showed “complementizer introducing reported speech (that)” while dictionary showed “that (complementizer introducing a subordinate clause)”. No saved-definition label or manual action. Vector log search dictionary-first returned only “Alpha 12 dictionary-first translation hooks installed”. This confirms hook installation, not that lookup ran.
+
+## APK findings
+Inspected original classes3.dex with DEX method tables and instruction references. dlc.onViewCreated at 0x3af804 code units 0x4c2–0x4ed invokes dlc.super(index,ml9) to construct pl, then for matching selected mode retrieves nxa.record(), checks h4c and invokes h4c.where() before pl.record(List) and RecyclerView.setAdapter. This initial data path does not call companion. blc.onPageSelected has a separate provider-dispatch path invoking companion at code unit 0x275. wk9 constructor at 0x2ea970 uses supplied actionId directly as ml9 ID when nonnull, otherwise synthesizes custom: ID; wk9.fun is the name. Previous custom ID prefix gate could reject valid Translation tabs.
+
+## Change
+Keep existing dispatch interception. Add after onViewCreated hook to examine initial native pl adapters and perform same asynchronous dictionary lookup. Initial misses leave native rows untouched; direct dispatch misses invoke original dispatch. Guard only active saved adapters from late native row replacement. Custom eligibility by verified wk9 class and name, regardless of explicit ID. Log all major early returns and lookup scheduling with no book text, definitions, context or prompt contents. Keep permanent key and all other features unchanged. Existing dictionary provider acquisition and exact word/language query retained. User should test a known saved word and verify exact saved definition and label, then an unsaved word and Summary. If failure persists, search Vector logs dictionary-first and export all matching lines. No device-level verification yet; no guarantee of preventing native request on initial path.

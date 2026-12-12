@@ -10,9 +10,10 @@ public final class SavedDefinitionPolicy {
     private SavedDefinitionPolicy() {}
 
     public static boolean translationTab(String id, String customTitle) {
+        // A verified wk9 custom mode may carry an explicit actionId instead of
+        // the synthetic custom:... ID. The caller supplies customTitle only for wk9.
         return "translations".equals(id) ||
-            (id != null && id.startsWith("custom:") && customTitle != null &&
-                "translation".equalsIgnoreCase(customTitle.trim()));
+            (customTitle != null && "translation".equalsIgnoreCase(customTitle.trim()));
     }
 
     public static String key(String text) {

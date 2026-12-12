@@ -12,6 +12,9 @@ public final class SavedDefinitionPolicyTest {
     public static void main(String[] args){
         eq(true,SavedDefinitionPolicy.translationTab("translations",null));
         eq(true,SavedDefinitionPolicy.translationTab("custom:id:Deepseek","Translation"));
+        eq(true,SavedDefinitionPolicy.translationTab("user-action-42","Translation"));
+        eq(false,SavedDefinitionPolicy.translationTab("user-action-42","Summary"));
+        eq(false,SavedDefinitionPolicy.translationTab("user-action-42",null));
         eq(false,SavedDefinitionPolicy.translationTab("custom:id:Deepseek","Summary"));
         eq(false,SavedDefinitionPolicy.translationTab("definition",null));
         eq(false,SavedDefinitionPolicy.translationTab("examples",null));
