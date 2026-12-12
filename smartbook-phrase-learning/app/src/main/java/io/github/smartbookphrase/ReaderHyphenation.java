@@ -32,7 +32,17 @@ import de.robv.android.xposed.XposedBridge;
 /** Alpha 9: use native selection snapshots and recover missing paragraph bindings. */
 final class ReaderHyphenation {
     private final Map<TextView, Snapshot> snapshots = new WeakHashMap<>();
-    private final Map<String, Cached> cache = new HashMap<>();
+    // Read-only chapter context for the native paragraph accessor. It does not modify
+    // em1.record objects or the imported book, and never applies to another chapter.
+    private final Map<Object, ContentScope> contentScopes = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final class ContentScope {
+        final String book,chapter;
+        final WeakReference<Object> provider;
+        ContentScope(String book,String chapter,Object provider){
+            this.book=book;this.chapter=chapter;this.provider=new WeakReference<>(provider);
+        }
+    }
+    private final Map<String, Cached> cache = Collections.synchronizedMap(new HashMap<>());
     private final AtomicInteger diagnostics = new AtomicInteger();
     private final Field holderText, holderEnv, holderAdapter, envProvider, providerBook,
             providerBookmark, bookFilename, bookLanguage, bookId, chapterPath;
@@ -43,7 +53,7 @@ final class ReaderHyphenation {
     private final Constructor<?> actionCtor;
     private final Class<?> callbackType, readerActivity;
     private final Object unit;
-    private SharedPreferences prefs;
+    private volatile SharedPreferences prefs;
 
     private static final class Snapshot {
         final String book, chapter, rawHash, expected;
@@ -144,6 +154,20 @@ final class ReaderHyphenation {
                 }
             }));
             XposedBridge.log("[SmartBookPhrase] Alpha 9 hyphenation hooks installed");
+            // Optional corrected paragraph accessor: native context requests must see
+            // the same text as the renderer, not the original uncorrected string.
+            try{
+                XposedBridge.hookMethod(h.paragraphText,new XC_MethodHook(){
+                    @Override protected void afterHookedMethod(MethodHookParam p){
+                        if(p.hasThrowable() || !(p.getResult() instanceof String))return;
+                        try{
+                            String result=h.correctedContext(p.thisObject,(Integer)p.args[0],(String)p.getResult());
+                            p.setResult(result);
+                        }catch(Throwable t){h.diag("Corrected context fallback: "+t.getClass().getSimpleName());}
+                    }
+                });
+                XposedBridge.log("[SmartBookPhrase] Alpha 17 corrected native paragraph accessor installed");
+            }catch(Throwable t){h.diag("Corrected native paragraph accessor unavailable: "+t.getClass().getSimpleName());}
         } catch (Throwable t) {
             for (int i=hooks.size()-1;i>=0;i--) try { hooks.get(i).unhook(); } catch(Throwable ignored){}
             XposedBridge.log("[SmartBookPhrase] Hyphenation hooks not installed: "+t);
@@ -160,8 +184,26 @@ final class ReaderHyphenation {
         Snapshot s=makeSnapshot(view,p.thisObject,raw,paragraph);
         if(s==null)return;
         snapshots.put(view,s);
+        Object content=holderContent.get(p.thisObject);
+        Object provider=envProvider.get(holderEnv.get(p.thisObject));
+        if(content!=null && provider!=null)contentScopes.put(content,new ContentScope(s.book,s.chapter,provider));
         p.args[0]=s.expected;
         if (!raw.equals(s.expected)) diag("Hyphenation applied before reader tokenization");
+    }
+
+    private String correctedContext(Object content,int paragraph,String raw)throws Exception{
+        ContentScope scope=contentScopes.get(content);
+        if(scope==null || paragraph<0 || prefs==null)return raw;
+        Object provider=scope.provider.get();
+        if(provider==null)return raw;
+        Object book=providerBook.get(provider), bookmark=providerBookmark.get(provider);
+        if(book==null || bookmark==null)return raw;
+        String filename=(String)bookFilename.get(book),lang=(String)bookLanguage.get(book);
+        String chapter=(String)chapterPath.get(bookmark);
+        if(filename==null || lang==null || !scope.chapter.equals(chapter))return raw;
+        String key=hash(lang+"\u0000"+bookId.getInt(book)+"\u0000"+filename);
+        if(!scope.book.equals(key))return raw;
+        return HyphenationPolicy.apply(raw,chapter,paragraph,hash(raw),rules(key));
     }
 
     private Snapshot makeSnapshot(TextView view,Object holder,String raw,int paragraph) throws Exception {
@@ -191,7 +233,10 @@ final class ReaderHyphenation {
         Object holder=findHolder.invoke(recycler,view);
         if(!nativeHolder.isInstance(holder) || holderText.get(holder)!=view ||
                 ((Integer)adapterPosition.invoke(holder))!=paragraph)return null;
-        String raw=(String)paragraphText.invoke(holderContent.get(holder),paragraph);
+        // The recovery anchor must use original text, not the corrected public accessor.
+        String raw;
+        try{raw=(String)XposedBridge.invokeOriginalMethod(paragraphText,holderContent.get(holder),new Object[]{paragraph});}
+        catch(Throwable t){throw new IllegalStateException("Raw paragraph recovery failed",t);}
         return makeSnapshot(view,holder,raw,paragraph);
     }
 

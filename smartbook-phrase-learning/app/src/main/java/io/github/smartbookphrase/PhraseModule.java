@@ -154,9 +154,10 @@ public final class PhraseModule implements IXposedHookLoadPackage {
             }));
             installAdapterHooks(loader, itemClass, selected, binderClass, learnedView, record,
                     languageClass, hooks);
-            log("Alpha 16 reader hooks installed (Smart Book 3.6 / 1804)");
+            log("Alpha 17 reader hooks installed (Smart Book 3.6 / 1804)");
             PhraseHighlights.install(loader);
             ReaderHyphenation.install(loader);
+            NativeCompoundWords.install(loader);
             SavedDefinitions.install(loader, lp.appInfo.sourceDir);
         } catch (Throwable t) {
             for (int i = hooks.size() - 1; i >= 0; i--) {

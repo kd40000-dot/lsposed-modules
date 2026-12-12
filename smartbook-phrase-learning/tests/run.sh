@@ -17,3 +17,6 @@ java -cp "$OUT" HyphenationPolicyTest
 
 javac -encoding UTF-8 -cp "$OUT" -d "$OUT" app/src/main/java/io/github/smartbookphrase/SavedDefinitionPolicy.java tests/SavedDefinitionPolicyTest.java
 java -cp "$OUT" SavedDefinitionPolicyTest
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" app/src/main/java/io/github/smartbookphrase/NativeCompoundPolicy.java tests/NativeCompoundPolicyTest.java
+java -cp "$OUT" NativeCompoundPolicyTest
