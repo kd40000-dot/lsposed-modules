@@ -1,0 +1,49 @@
+package io.github.smartbookphrase;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+public final class SavedDefinitionPolicy {
+    private SavedDefinitionPolicy() {}
+
+    public static boolean translationTab(String id, String customTitle) {
+        return "translations".equals(id) ||
+            (id != null && id.startsWith("custom:") && customTitle != null &&
+                "translation".equalsIgnoreCase(customTitle.trim()));
+    }
+
+    public static String key(String text) {
+        return text == null ? "" : text.trim().toLowerCase(Locale.ROOT);
+    }
+
+    public static boolean matches(String selected, String source, String target,
+                                  String stored, String storedSource, String storedTarget, boolean deleted) {
+        return !deleted && !key(selected).isEmpty() && source != null && target != null &&
+            source.equals(storedSource) && target.equals(storedTarget) &&
+            key(selected).equals(key(stored));
+    }
+
+    public static final class Entry {
+        final String definition, context;
+        public Entry(String definition, String context) {
+            this.definition=definition;
+            this.context=context;
+        }
+    }
+
+    /** Preserve literal saved text, separate distinct contexts, omit only blank definitions. */
+    public static List<String> rows(List<Entry> entries) {
+        Set<String> result=new LinkedHashSet<>();
+        for(Entry entry:entries) {
+            if(entry==null || entry.definition==null || entry.definition.trim().isEmpty())continue;
+            String value=entry.definition;
+            if(entry.context!=null && !entry.context.trim().isEmpty())
+                value += "\n\nContext: "+entry.context;
+            result.add(value);
+        }
+        return new ArrayList<>(result);
+    }
+}

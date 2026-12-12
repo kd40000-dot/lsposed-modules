@@ -1,4 +1,4 @@
-# Smart Book Phrase Learning — Alpha 11
+# Smart Book Phrase Learning — Alpha 12
 
 Experimental reader-only LSPosed module for Smart Book 3.6 (1804). Alpha 6 learned-phrase color and behavior accepted by device tester. Alpha 7 adds native selection-popup Hyphenate/Unhyphenate actions with book-wide and occurrence-specific corrections, applied before paragraph tokenization. Alpha 7 device validation passed 11 of 12 checks, with book-wide corrections untested. Alpha 9 improves selection-menu availability; device validation of that fix has not been reported. Alpha 10 preserves its runtime code and restores permanent release signing.
 
@@ -27,3 +27,6 @@ Long-press and select a complete expression in the reader, open its native selec
 
 ## Alpha 10–11 validation
 Alpha 10 permanently signed build passed all seven user device checks: installation, LSPosed recognition, preservation of previous corrections and learned highlights, new hyphenation, unhyphenation, and multiword learning. Alpha 11 changes version metadata and artifact naming only; its purpose is validating in-place upgrade using the same signing certificate. Book-wide corrections and exact Alpha 9 selection edge cases have not been independently reported as tested. Stable release pending upgrade validation.
+
+## Alpha 12 — dictionary-first reader translation
+Translation tabs (native `translations` or custom AI prompt named `Translation`) check the exact selected word, source language and target language in the currently active built-in SQLDelight dictionary before dispatching the native translator. Saved definitions and available contexts are shown in the existing native panel. A `Generate AI translation` link invokes the original provider path for the current selection. Missing/deleted entries, blank definitions, other dictionary backends, lookup errors and a 2.5-second timeout fall back to native translation. Summary and other analysis tabs are not intercepted. No dictionary writes or second dictionary; no hyphen/space alias lookup. Read every time rather than maintain another cache. Preference defaults on internally; settings UI deferred until device validation. Alpha 12 uses the established signing workflow. In-place installation and full native dictionary behavior require device validation.
