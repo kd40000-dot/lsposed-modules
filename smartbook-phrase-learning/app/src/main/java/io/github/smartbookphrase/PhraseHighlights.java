@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
-/** Alpha 6: presentation-only overlay, using native language, vocabulary and learned color. */
+/** Alpha 16: presentation-only overlay for spaced and hyphenated learned compounds. */
 final class PhraseHighlights {
     private final Map<TextView, Rendered> visible = new WeakHashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -30,7 +30,8 @@ final class PhraseHighlights {
     private final Field holder, readerText, environment, repository, languageProvider,
             readerState, readerColors, learnedColor, words, changedText;
     private final Method language, learnedState;
-    private final Class<?> repoType;
+    private final Class<?> repoType, nativeWordSpan;
+    private final Field nativeWordKey;
 
     private static final class Rendered {
         final WeakReference<CharSequence> text;
@@ -62,6 +63,11 @@ final class PhraseHighlights {
         Class<?> palette = Class.forName("om8", false, loader);
         Class<?> change = Class.forName("p86", false, loader);
         repoType = Class.forName("x86", false, loader);
+        nativeWordSpan = Class.forName("bg9", false, loader);
+        nativeWordKey = field(nativeWordSpan, "return");
+        if (!android.text.style.ClickableSpan.class.isAssignableFrom(nativeWordSpan) ||
+                nativeWordKey.getType()!=String.class)
+            throw new IllegalStateException("Native word span signature changed");
         holder = field(render, "return");
         readerText = field(readerHolder, "class");
         environment = field(readerHolder, "goto");
@@ -103,7 +109,7 @@ final class PhraseHighlights {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     if (param.hasThrowable()) return;
                     try {
-                        if (PhrasePolicy.isPhrase((String) p.changedText.get(param.thisObject))) p.queueRefresh();
+                        if (PhraseHighlightPolicy.isHighlightable((String) p.changedText.get(param.thisObject))) p.queueRefresh();
                     } catch (Throwable t) { p.diag("Learned refresh inspection failed: " + t.getClass().getSimpleName()); }
                 }
             }));
@@ -112,7 +118,7 @@ final class PhraseHighlights {
                     if (!param.hasThrowable()) p.queueRefresh();
                 }
             }));
-            XposedBridge.log("[SmartBookPhrase] Alpha 6 phrase highlighting hooks installed");
+            XposedBridge.log("[SmartBookPhrase] Alpha 16 compound highlighting hooks installed");
         } catch (Throwable t) {
             for (int i = hooks.size() - 1; i >= 0; i--)
                 try { hooks.get(i).unhook(); } catch (Throwable ignored) {}
@@ -183,6 +189,24 @@ final class PhraseHighlights {
             if (Boolean.TRUE.equals(learnedState.invoke(repo, r.language, plain.substring(m.start, m.end))))
                 valid.add(m);
         }
+        // Native dictionary spans may render a different separator than their own
+        // selection key. Validate that exact key against the native learned state;
+        // never guess an alias or mark the individual syllables as learned.
+        int nativeMatches=0;
+        for (Object span : text.getSpans(0, text.length(), nativeWordSpan)) {
+            int start=text.getSpanStart(span), end=text.getSpanEnd(span);
+            String key=(String)nativeWordKey.get(span);
+            if (!PhraseHighlightPolicy.matchesNativeRange(plain,start,end,key)) continue;
+            if (!Boolean.TRUE.equals(learnedState.invoke(repo,r.language,key))) continue;
+            boolean duplicate=false;
+            for (PhraseHighlightPolicy.Match m:valid) {
+                if (m.start==start && m.end==end) {duplicate=true;break;}
+            }
+            if (!duplicate) {
+                valid.add(new PhraseHighlightPolicy.Match(start,end));
+                nativeMatches++;
+            }
+        }
         int color = learnedColor.getInt(colors);
         LearnedPhraseSpan[] old = text.getSpans(0, text.length(), LearnedPhraseSpan.class);
         for (LearnedPhraseSpan s : old) text.removeSpan(s);
@@ -191,7 +215,7 @@ final class PhraseHighlights {
             text.setSpan(new LearnedPhraseSpan(color), m.start, m.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         if (old.length != 0 || !valid.isEmpty()) view.invalidate();
-        if (!valid.isEmpty() || old.length != 0) diag("Reader phrase highlights: " + valid.size() + ", color=0x" + Integer.toHexString(color));
+        if (!valid.isEmpty() || old.length != 0) diag("Reader compound highlights: " + valid.size() + ", native-key ranges="+nativeMatches+", color=0x" + Integer.toHexString(color));
     }
 
     private static Field field(Class<?> owner, String name) throws Exception {

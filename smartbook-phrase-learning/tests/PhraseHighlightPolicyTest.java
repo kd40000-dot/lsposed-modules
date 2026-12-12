@@ -11,11 +11,32 @@ public final class PhraseHighlightPolicyTest {
                 throw new AssertionError("Wrong range: "+text);
         }
     }
+    private static void nativeRange(boolean expected,String text,int start,int end,String key) {
+        checks++;
+        if (PhraseHighlightPolicy.matchesNativeRange(text,start,end,key)!=expected)
+            throw new AssertionError("Wrong native range result: "+text);
+    }
     public static void main(String[] args) {
         expect("MẸ KIẾP!", "mẹ kiếp", 0, 7);
         expect("mẹ kiếp, mẹ kiếp.", "mẹ kiếp", 0, 7, 9, 16);
         expect("mẹ và kiếp", "mẹ kiếp");
         expect("mẹ-kiếp", "mẹ kiếp");
+        expect("chúng-tôi, Chúng-tôi.", "chúng-tôi", 0, 9, 11, 20);
+        expect("chúng tôi", "chúng-tôi");
+        expect("chúng-tôi", "chúng");
+        expect("chúng-tôi-đây", "chúng-tôi");
+        expect("đường-cao-tốc", "đường-cao-tốc", 0, 13);
+        expect("mẹ\u2011kiếp", "mẹ\u2011kiếp", 0, 7);
+        expect("a--b", "a--b");
+        expect("-a-b", "-a-b");
+        expect("a-b-", "a-b-");
+        nativeRange(true,"chúng-tôi",0,9,"chúng tôi");
+        nativeRange(true,"Chúng tôi.",0,9,"chúng-tôi");
+        nativeRange(false,"chúng-tôi-đây",0,9,"chúng tôi");
+        nativeRange(false,"chúng tôi",0,5,"chúng");
+        nativeRange(false,"chúng tôi",0,9,"chúng ta");
+        nativeRange(false,"chúng\ntôi",0,9,"chúng tôi");
+        nativeRange(false,"chúng tôi",0,10,"chúng tôi");
         expect("mẹ kiếp", "mẹ");
         expect("police officer", "police officer", 0, 14);
         expect("police officers", "police officer");
