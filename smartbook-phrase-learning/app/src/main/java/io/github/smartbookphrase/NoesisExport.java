@@ -34,7 +34,7 @@ final class NoesisExport {
     private final ThreadLocal<Object> dictionaryMenu=new ThreadLocal<>();
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler main=new Handler(Looper.getMainLooper());
-    private final Class<?> dictionary,exportScreen,pair,card,translation;
+    private final Class<?> dictionary,exportScreen,pair,card,translation,nativeList;
     private final Field menuFragment,first,second,callbackFirst,callbackSecond,viewModelFilters,filtersValue,exportButton;
     private final Method menuClick,freezeList,callback,route,viewModel,arguments,setArguments,onView,
         activity,router,exportModel,selectedCards,binding,word,translations,definition,shareUri;
@@ -49,6 +49,7 @@ final class NoesisExport {
             model=type(l,"y93"),filter=type(l,"la3"),routeType=type(l,"e6a"),
             routeBase=type(l,"p4d"),filterDto=type(l,"com.kursx.smartbook.shared.dto.DictionaryOrderAndFiltersDto"),
             nativeEvent=type(l,"c6a"),exportState=type(l,"zy3"),screenBinding=type(l,"z71");
+        nativeList=list;
         pair=type(l,"tl8");
         card=type(l,"com.kursx.smartbook.shared.dto.WordCardDto");
         translation=type(l,"com.kursx.smartbook.shared.dto.WordCardDto$Translation");
@@ -144,7 +145,7 @@ final class NoesisExport {
                     try{n.addDestination(p);}catch(Throwable t){log("Noesis menu insertion skipped: "+t.getClass().getSimpleName());}
                 }
             }));
-            log("Alpha 22 direct Noesis Dev export hooks installed");
+            log("Alpha 23 direct Noesis Dev export hooks installed");
         }catch(Throwable t){
             for(int i=hooks.size()-1;i>=0;i--)try{hooks.get(i).unhook();}catch(Throwable ignored){}
             log("Noesis export unavailable: "+t);
@@ -152,7 +153,7 @@ final class NoesisExport {
     }
     @SuppressWarnings("unchecked")
     private void addDestination(XC_MethodHook.MethodHookParam p)throws Exception{
-        if(!dictionary.isInstance(dictionaryMenu.get()) || !(p.args[0] instanceof List))return;
+        if(!dictionary.isInstance(dictionaryMenu.get()) || !nativeList.isInstance(p.args[0]))return;
         List<Object> options=(List<Object>)p.args[0];
         boolean hasTxt=false,hasExcel=false;
         for(Object option:options){
@@ -163,10 +164,12 @@ final class NoesisExport {
         }
         // Only the native export options builder has both formats.
         if(hasTxt && hasExcel){
-            List<Object> copy=new ArrayList<>(options);
-            copy.add(pairCtor.newInstance(LABEL,txt));
-            p.args[0]=copy;
-            log("Noesis Dev destination added");
+            // t58.default casts its argument to yv6 and freezes the builder in place.
+            // w73 has already populated this same mutable native builder using yv6.add.
+            // Do not substitute any other List implementation, even if it is mutable.
+            Object option=pairCtor.newInstance(LABEL,txt);
+            if(NoesisMenuPolicy.appendNative(p.args[0],nativeList,option))
+                log("Noesis Dev destination added to native list");
         }
     }
     private void selectDestination(XC_MethodHook.MethodHookParam p)throws Exception{

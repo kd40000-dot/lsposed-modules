@@ -1,0 +1,7 @@
+# Alpha 23 — native export list crash fix
+
+User crash log smartbook-alpha22-crash.txt confirms repeated ClassCastException: java.util.ArrayList cannot be cast to yv6 in t58.default, called from w73.onMenuItemClick. This matches the Alpha 22 addDestination hook replacing p.args[0] with an ArrayList copy.
+
+Reopened original APK from supplied APKS. classes3.dex w73.onMenuItemClick 0x238e44: calls t58.private at code unit 31 to create builder, yv6.add at 49/66/97/129, then t58.default at 132. classes4.dex t58.default 0x1e49b0: check-cast yv6 at unit 3, calls yv6.continue at unit 5 before freezing. yv6.add implementations call the native mutability check before adding. Therefore append the option to the actual existing mutable yv6 instance, after verifying its runtime type and existing TXT/Excel choices. The existing try/catch leaves native execution in place if insertion is unavailable. No ArrayList argument substitution; no generic freezer changes outside dictionary menu scope. Regression test uses an analogous native-only builder and freezer with a runtime cast and checks preserved identity and options.
+
+No changes to permission handling, deck/field selection, Noesis provider or native learning. Noesis export path has not yet been device-validated. Test first that the Export menu opens, then choose Noesis Dev and test selection, authorization and direct export.
