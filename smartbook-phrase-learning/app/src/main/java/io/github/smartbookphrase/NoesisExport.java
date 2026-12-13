@@ -25,11 +25,11 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
 /** Add a destination to the native dictionary export list, preserving native selection/filters.
- * Transfer a CSV via Smart Book's existing FileProvider. No collection API permission bypass. */
+ * Transfer selected entries to the module-owned, explicitly authorized Noesis API exporter. */
 final class NoesisExport {
     private static final String LABEL="Export to Noesis Dev", MARKER="SmartBookPhraseNoesisDev";
     private static final String EXTRA="io.github.smartbookphrase.NOESIS_DEV_EXPORT";
-    private static final String PREFIX="smart-book-noesis-";
+    private static final String PREFIX="smart-book-noesis-direct-";
     private static final String SCOPE="smartbookphrase.noesisExportScope";
     private final ThreadLocal<Object> dictionaryMenu=new ThreadLocal<>();
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -71,7 +71,8 @@ final class NoesisExport {
         pairCtor=pair.getDeclaredConstructor(Object.class,Object.class);
         eventCtor=nativeEvent.getDeclaredConstructor(String.class,filterDto);
         pairCtor.setAccessible(true);eventCtor.setAccessible(true);
-        txt=field(format,"return").get(null);excel=field(format,"inline").get(null);
+        // Verified enum clinit: inline=Txt, return=Excel. Select by name as well as type.
+        txt=Enum.valueOf((Class)format,"Txt");excel=Enum.valueOf((Class)format,"Excel");
         unit=field(type(l,"tyc"),"transient").get(null);
         if(menuFragment.getType()!=dictionary || !List.class.isAssignableFrom(list) ||
             freezeList.getReturnType()!=list || !Modifier.isStatic(freezeList.getModifiers()) ||
@@ -143,10 +144,10 @@ final class NoesisExport {
                     try{n.addDestination(p);}catch(Throwable t){log("Noesis menu insertion skipped: "+t.getClass().getSimpleName());}
                 }
             }));
-            log("Alpha 21 Noesis Dev export hooks installed");
+            log("Alpha 22 direct Noesis Dev export hooks installed");
         }catch(Throwable t){
             for(int i=hooks.size()-1;i>=0;i--)try{hooks.get(i).unhook();}catch(Throwable ignored){}
-            log("Noesis export unavailable: "+t.getClass().getSimpleName());
+            log("Noesis export unavailable: "+t);
         }
     }
     @SuppressWarnings("unchecked")
@@ -161,7 +162,12 @@ final class NoesisExport {
             hasTxt|=format==txt;hasExcel|=format==excel;
         }
         // Only the native export options builder has both formats.
-        if(hasTxt && hasExcel)options.add(pairCtor.newInstance(LABEL,txt));
+        if(hasTxt && hasExcel){
+            List<Object> copy=new ArrayList<>(options);
+            copy.add(pairCtor.newInstance(LABEL,txt));
+            p.args[0]=copy;
+            log("Noesis Dev destination added");
+        }
     }
     private void selectDestination(XC_MethodHook.MethodHookParam p)throws Exception{
         if(!(p.args[1] instanceof Integer))return;
@@ -223,10 +229,15 @@ final class NoesisExport {
                     File[] prior=cache.listFiles();
                     long cutoff=System.currentTimeMillis()-24L*60*60*1000;
                     if(prior!=null)for(File f:prior)if(f.isFile() && f.getName().startsWith(PREFIX) &&
-                        f.getName().endsWith(".csv") && f.lastModified()<cutoff)f.delete();
-                    file=File.createTempFile(PREFIX,".csv",cache);
+                        f.getName().endsWith(".json") && f.lastModified()<cutoff)f.delete();
+                    file=File.createTempFile(PREFIX,".json",cache);
                     try(Writer out=new OutputStreamWriter(new FileOutputStream(file),StandardCharsets.UTF_8)){
-                        NoesisCsvPolicy.write(out,rows);
+                        org.json.JSONArray data=new org.json.JSONArray();
+                        for(NoesisCsvPolicy.Row row:rows){
+                            org.json.JSONObject entry=new org.json.JSONObject();
+                            entry.put("front",row.front);entry.put("back",row.back);data.put(entry);
+                        }
+                        out.write(data.toString());
                     }
                     Uri uri=(Uri)shareUri.invoke(null,a,file);
                     if(uri==null || !"content".equals(uri.getScheme()))throw new IllegalStateException("No share URI");
@@ -234,17 +245,17 @@ final class NoesisExport {
                     main.post(()->{
                         button.setEnabled(true);
                         if(a.isFinishing() || a.isDestroyed() || !button.isAttachedToWindow()){exported.delete();return;}
-                        Intent intent=new Intent(Intent.ACTION_VIEW);
-                        intent.setClassName(NoesisCsvPolicy.PACKAGE,NoesisCsvPolicy.IMPORT_ACTIVITY);
-                        intent.setDataAndType(uri,"text/csv");
+                        Intent intent=new Intent("io.github.smartbookphrase.EXPORT_NOESIS_DEV");
+                        intent.setClassName("io.github.smartbookphrase","io.github.smartbookphrase.NoesisDirectExportActivity");
+                        intent.setDataAndType(uri,"application/json");
                         intent.setClipData(ClipData.newRawUri("Smart Book vocabulary",uri));
                         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                         try{
-                            a.startActivity(intent);
+                            a.startActivityForResult(intent,0x4e44);
                             if(skippedCount>0)toast(a,skippedCount+" entries without definitions skipped");
-                            log("Noesis CSV handoff: rows="+rows.size()+"; skipped="+skippedCount);
+                            log("Noesis direct exporter handoff: rows="+rows.size()+"; skipped="+skippedCount);
                         }catch(ActivityNotFoundException missing){
-                            exported.delete();toast(a,"Noesis Dev is not installed");
+                            exported.delete();toast(a,"Update the Smart Book Phrase Learning module");
                         }catch(Throwable failure){
                             exported.delete();toast(a,"Unable to open Noesis Dev");log("Noesis import handoff failed: "+failure.getClass().getSimpleName());
                         }
@@ -252,7 +263,7 @@ final class NoesisExport {
                 }catch(Throwable t){
                     if(file!=null)file.delete();
                     main.post(()->{button.setEnabled(true);if(!a.isDestroyed())toast(a,"Unable to prepare Noesis export");});
-                    log("Noesis CSV preparation failed: "+t.getClass().getSimpleName());
+                    log("Noesis payload preparation failed: "+t.getClass().getSimpleName());
                 }
             });
         }catch(Throwable t){

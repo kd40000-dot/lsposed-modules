@@ -1,5 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="io.github.kd40000_dot.noesis.dev.permission.READ_WRITE_DATABASE" />
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+    <queries>
+        <package android:name="io.github.kd40000_dot.noesis.dev" />
+        <provider android:authorities="io.github.kd40000_dot.noesis.dev.flashcards" />
+    </queries>
     <application android:label="Smart Book Phrase Learning" android:allowBackup="false" android:hasCode="true" android:supportsRtl="true">
+        <activity android:name=".NoesisDirectExportActivity" android:exported="true"
+            android:label="Export to Noesis Dev" android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription" android:value="Enable native learned status for multiword selections in Smart Book 3.6 (1804)." />
         <meta-data android:name="xposedminversion" android:value="82" />

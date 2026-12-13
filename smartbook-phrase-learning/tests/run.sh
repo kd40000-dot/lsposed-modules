@@ -26,3 +26,6 @@ java -cp "$OUT" ConstructionPolicyTest
 
 javac -encoding UTF-8 -cp "$OUT" -d "$OUT" app/src/main/java/io/github/smartbookphrase/NoesisCsvPolicy.java tests/NoesisCsvPolicyTest.java
 java -cp "$OUT" NoesisCsvPolicyTest
+
+javac -encoding UTF-8 -cp "$OUT" -d "$OUT" app/src/main/java/io/github/smartbookphrase/NoesisDirectPolicy.java tests/NoesisDirectPolicyTest.java
+java -cp "$OUT" NoesisDirectPolicyTest
