@@ -1,7 +1,6 @@
 package io.github.smartbookphrase;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
@@ -9,8 +8,6 @@ import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Looper;
-import android.view.Menu;
-import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -53,6 +50,8 @@ final class ReaderFonts {
     private final Map<Activity,Integer> pendingPickers=new WeakHashMap<>();
     private final java.util.Set<Method> resultHooks=new java.util.HashSet<>();
     private Runnable nativePicker;
+    private WeakReference<TextView> settingsStyle=new WeakReference<>(null);
+    private android.app.Dialog fontSheet;
     private static class Applied {
         final int role; final Typeface original, applied;
         Applied(int role,Typeface original,Typeface applied){this.role=role;this.original=original;this.applied=applied;}
@@ -133,7 +132,7 @@ final class ReaderFonts {
             }));
             installed=f;
             SettingsPlacement.install(l);
-            XposedBridge.log("[SmartBookPhrase] Alpha 25 separate reader font hooks installed");
+            XposedBridge.log("[SmartBookPhrase] Alpha 28 separate reader font hooks installed");
         }catch(Throwable t){
             for(int i=hooks.size()-1;i>=0;i--)try{hooks.get(i).unhook();}catch(Throwable ignored){}
             log("Separate fonts unavailable",t);
@@ -220,39 +219,154 @@ final class ReaderFonts {
         applyChrome(a.getWindow().getDecorView(),a);
     }
     static boolean available(){return installed!=null;}
-    static void openSettings(Activity a,Runnable nativeFontPicker){
+    static void openSettings(Activity a,TextView style,Runnable nativeFontPicker){
         ReaderFonts f=installed;
         if(f==null){nativeFontPicker.run();return;}
         f.nativePicker=nativeFontPicker;
+        f.settingsStyle=new WeakReference<>(style);
         f.showSettings(a);
     }
+    private static final String[] SAMPLES={"Tôi là người Việt Nam.","tìm-thấy","Find, discover, perceive.","Settings · Translation · Summary"};
+    private String selectedLabel(Context c,int role){
+        String mode=choice(c,role);
+        if("custom".equals(mode))return prefs(c).getString(key(role)+"_name","Imported font");
+        return label(mode);
+    }
+    private void dismissSheet(){
+        if(fontSheet!=null){fontSheet.dismiss();fontSheet=null;}
+    }
+    private int dp(Context c,float n){return Math.round(n*c.getResources().getDisplayMetrics().density);}
+    private Context sheetContext(Activity a){
+        TextView style=settingsStyle.get();
+        return style!=null?style.getContext():a;
+    }
+    private TextView styledText(Context c,String text,boolean secondary){
+        TextView v=new TextView(c);
+        TextView style=settingsStyle.get();
+        if(style!=null){
+            v.setTypeface(style.getTypeface());v.setTextColor(style.getTextColors());
+            v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,style.getTextSize());
+            v.setLetterSpacing(style.getLetterSpacing());
+            if(secondary){
+                v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,style.getTextSize()*.84f);
+                v.setTextColor((style.getCurrentTextColor()&0xffffff)|0xb3000000);
+            }
+        }else v.setTextSize(secondary?14:16);
+        v.setText(text);return v;
+    }
+    private int backgroundColor(Context c){
+        TextView style=settingsStyle.get();
+        for(View v=style;v!=null;v=v.getParent() instanceof View?(View)v.getParent():null){
+            if(v.getBackground() instanceof android.graphics.drawable.ColorDrawable){
+                int color=((android.graphics.drawable.ColorDrawable)v.getBackground()).getColor();
+                if(android.graphics.Color.alpha(color)==255)return color;
+            }
+        }
+        android.util.TypedValue value=new android.util.TypedValue();
+        if(c.getTheme().resolveAttribute(android.R.attr.colorBackground,value,true)){
+            if(value.resourceId!=0)try{return c.getColor(value.resourceId);}catch(Exception ignored){}
+            if(value.type>=android.util.TypedValue.TYPE_FIRST_COLOR_INT && value.type<=android.util.TypedValue.TYPE_LAST_COLOR_INT)return value.data;
+        }
+        return (c.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES?0xff202124:0xfffafafa;
+    }
+    private void ripple(View view){
+        android.util.TypedValue value=new android.util.TypedValue();
+        if(view.getContext().getTheme().resolveAttribute(android.R.attr.selectableItemBackground,value,true) && value.resourceId!=0)
+            view.setBackgroundResource(value.resourceId);
+    }
+    private android.widget.LinearLayout sheet(Activity a,String title,Runnable back){
+        dismissSheet();
+        Context c=sheetContext(a);
+        android.app.Dialog dialog=new android.app.Dialog(c);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        android.widget.LinearLayout frame=new android.widget.LinearLayout(c);
+        frame.setOrientation(android.widget.LinearLayout.VERTICAL);
+        android.graphics.drawable.GradientDrawable surface=new android.graphics.drawable.GradientDrawable();
+        surface.setColor(backgroundColor(c));float radius=dp(c,20);
+        surface.setCornerRadii(new float[]{radius,radius,radius,radius,0,0,0,0});
+        frame.setBackground(surface);
+        int pad=dp(c,16);
+        frame.setPadding(0,dp(c,8),0,pad);
+        View handle=new View(c);
+        android.graphics.drawable.GradientDrawable grip=new android.graphics.drawable.GradientDrawable();
+        grip.setColor(0x66888888);grip.setCornerRadius(dp(c,3));handle.setBackground(grip);
+        android.widget.LinearLayout.LayoutParams hp=new android.widget.LinearLayout.LayoutParams(dp(c,32),dp(c,4));hp.gravity=android.view.Gravity.CENTER_HORIZONTAL;frame.addView(handle,hp);
+        android.widget.LinearLayout top=new android.widget.LinearLayout(c);
+        top.setGravity(android.view.Gravity.CENTER_VERTICAL);top.setPadding(pad,dp(c,8),pad,dp(c,8));
+        TextView left=styledText(c,back==null?"×":"‹",false);left.setTextSize(26);
+        left.setContentDescription(back==null?"Close":"Back");left.setGravity(android.view.Gravity.CENTER);ripple(left);
+        left.setOnClickListener(v->{dismissSheet();if(back!=null)back.run();});
+        top.addView(left,new android.widget.LinearLayout.LayoutParams(dp(c,40),dp(c,48)));
+        TextView heading=styledText(c,title,false);heading.setTypeface(heading.getTypeface(),Typeface.BOLD);
+        top.addView(heading,new android.widget.LinearLayout.LayoutParams(0,-2,1));frame.addView(top);
+        android.widget.ScrollView scroll=new android.widget.ScrollView(c);scroll.setFillViewport(false);
+        android.widget.LinearLayout body=new android.widget.LinearLayout(c);body.setOrientation(android.widget.LinearLayout.VERTICAL);
+        scroll.addView(body,new android.widget.ScrollView.LayoutParams(-1,-2));
+        frame.addView(scroll,new android.widget.LinearLayout.LayoutParams(-1,-2));
+        dialog.setContentView(frame);
+        android.view.Window w=dialog.getWindow();
+        if(w!=null){w.setBackgroundDrawableResource(android.R.color.transparent);w.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);w.setDimAmount(.32f);w.setGravity(android.view.Gravity.BOTTOM);}
+        fontSheet=dialog;
+        dialog.setOnDismissListener(d->{if(fontSheet==dialog)fontSheet=null;});
+        dialog.show();
+        if(w!=null)w.setLayout(-1,-2);
+        // Keep tall lists inside the current window rather than covering the status bar.
+        frame.post(()->{int max=Math.round(a.getResources().getDisplayMetrics().heightPixels*.82f);
+            if(frame.getHeight()>max){scroll.getLayoutParams().height=Math.max(dp(c,100),max-top.getHeight()-dp(c,36));scroll.requestLayout();}});
+        return body;
+    }
+    private void row(android.widget.LinearLayout list,String title,String subtitle,String sample,Typeface sampleFace,String end,Runnable action){
+        Context c=list.getContext();
+        android.widget.LinearLayout line=new android.widget.LinearLayout(c);
+        line.setGravity(android.view.Gravity.CENTER_VERTICAL);line.setPadding(dp(c,20),dp(c,12),dp(c,20),dp(c,12));
+        line.setMinimumHeight(dp(c,56));ripple(line);
+        android.widget.LinearLayout labels=new android.widget.LinearLayout(c);labels.setOrientation(android.widget.LinearLayout.VERTICAL);
+        labels.addView(styledText(c,title,false),new android.widget.LinearLayout.LayoutParams(-1,-2));
+        if(subtitle!=null)labels.addView(styledText(c,subtitle,true),new android.widget.LinearLayout.LayoutParams(-1,-2));
+        if(sample!=null){TextView preview=styledText(c,sample,false);if(sampleFace!=null)preview.setTypeface(sampleFace);preview.setTextSize(20);
+            android.widget.LinearLayout.LayoutParams lp=new android.widget.LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(c,5);labels.addView(preview,lp);}
+        line.addView(labels,new android.widget.LinearLayout.LayoutParams(0,-2,1));
+        TextView indicator=styledText(c,end,false);indicator.setGravity(android.view.Gravity.CENTER);line.addView(indicator,new android.widget.LinearLayout.LayoutParams(dp(c,32),-2));
+        line.setFocusable(true);line.setClickable(true);line.setOnClickListener(v->action.run());list.addView(line,new android.widget.LinearLayout.LayoutParams(-1,-2));
+    }
     private void showSettings(Activity a){
-        String[] rows=new String[ROLES.length];
-        for(int i=0;i<rows.length;i++)rows[i]=ROLES[i]+": "+label(choice(a,i));
-        new AlertDialog.Builder(a).setTitle("Separate fonts").setItems(rows,(d,i)->showRole(a,i))
-            .setNeutralButton("Original font picker",(d,i)->{Runnable action=nativePicker;nativePicker=null;if(action!=null)action.run();})
-            .setNegativeButton("Close",null).show();
+        if(a.isDestroyed()||a.isFinishing())return;
+        android.widget.LinearLayout list=sheet(a,"Font",null);
+        for(int role=0;role<ROLES.length;role++){
+            final int index=role;
+            Typeface nativeFace=role==BOOK||role==HEAD?bookNative:null;
+            if(nativeFace==null)nativeFace=Typeface.DEFAULT;
+            row(list,ROLES[role],selectedLabel(a,role),SAMPLES[role],face(a,role,nativeFace),"›",()->showRole(a,index));
+        }
+        row(list,"Smart Book font picker","Original reading font setting",null,null,"›",()->{
+            Runnable action=nativePicker;dismissSheet();if(action!=null)action.run();
+        });
     }
     private void showRole(Activity a,int role){
-        String[] modes=role==HEAD?new String[]{"book","native","sans-serif","serif","monospace","custom"}:
-            new String[]{"native","sans-serif","serif","monospace","custom"};
-        String[] labels=new String[modes.length];int chosen=-1;
-        for(int i=0;i<modes.length;i++){labels[i]=label(modes[i]);if(modes[i].equals(choice(a,role)))chosen=i;}
-        labels[labels.length-1]="Import font file…";
-        new AlertDialog.Builder(a).setTitle(ROLES[role]).setSingleChoiceItems(labels,chosen,(d,i)->{
-            d.dismiss();
-            if("custom".equals(modes[i])){
-                try{
-                    Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
-                    ensureResultHook(a);
-                    pendingPickers.put(a,role);
-                    try{a.startActivityForResult(intent,REQUEST_BASE+role);}
-                    catch(Throwable t){pendingPickers.remove(a);throw t;}
-                }catch(Throwable t){Toast.makeText(a,"Font picker unavailable",Toast.LENGTH_SHORT).show();}
-            }else{
-                prefs(a).edit().putString(key(role),modes[i]).apply();refresh(a);showSettings(a);
-            }
-        }).setNegativeButton("Back",(d,i)->showSettings(a)).show();
+        android.widget.LinearLayout list=sheet(a,ROLES[role],()->showSettings(a));
+        String[] modes=role==HEAD?new String[]{"book","native","sans-serif","serif","monospace"}:
+            new String[]{"native","sans-serif","serif","monospace"};
+        String current=choice(a,role);
+        for(String mode:modes){
+            Typeface preview;
+            if("native".equals(mode))preview=role==BOOK||role==HEAD?bookNative:Typeface.DEFAULT;
+            else if("book".equals(mode))preview=face(a,BOOK,bookNative!=null?bookNative:Typeface.DEFAULT);
+            else preview=Typeface.create(mode,Typeface.NORMAL);
+            row(list,label(mode),null,SAMPLES[role],preview,mode.equals(current)?"✓":"",()->selectMode(a,role,mode));
+        }
+        if(!prefs(a).getString(key(role)+"_file","").isEmpty())
+            row(list,prefs(a).getString(key(role)+"_name","Imported font"),"Previously imported font",null,null,"custom".equals(current)?"✓":"",()->selectMode(a,role,"custom"));
+        row(list,"Import font file…","TTF or OTF",null,null,"+",()->{
+            dismissSheet();
+            try{
+                Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
+                ensureResultHook(a);pendingPickers.put(a,role);
+                try{a.startActivityForResult(intent,REQUEST_BASE+role);}catch(Throwable t){pendingPickers.remove(a);throw t;}
+            }catch(Throwable t){Toast.makeText(a,"Font picker unavailable",Toast.LENGTH_SHORT).show();}
+        });
+    }
+    private void selectMode(Activity a,int role,String mode){
+        prefs(a).edit().putString(key(role),mode).apply();refresh(a);showSettings(a);
     }
     private void ensureResultHook(Activity a)throws Exception{
         Method result=method(a.getClass(),"onActivityResult",int.class,int.class,Intent.class);
@@ -285,16 +399,20 @@ final class ReaderFonts {
                     if(total==0)throw new IllegalArgumentException("Empty font");
                 }
                 Typeface.createFromFile(temp); // validate before changing stored preferences
+                String displayName="Imported font";
+                try(android.database.Cursor cursor=c.getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
+                    if(cursor!=null && cursor.moveToFirst() && !cursor.isNull(0)){String n=cursor.getString(0);if(n!=null && !n.trim().isEmpty())displayName=n.substring(0,Math.min(n.length(),160));}
+                }catch(Exception ignored){}
                 String name="font_"+java.util.UUID.randomUUID()+".ttf";
                 destination=new File(c.getFilesDir(),name);
                 Files.move(temp.toPath(),destination.toPath(),StandardCopyOption.ATOMIC_MOVE);
                 String old=prefs(c).getString(key(role)+"_file","");
-                if(!prefs(c).edit().putString(key(role)+"_file",name).putString(key(role),"custom").commit())
+                if(!prefs(c).edit().putString(key(role)+"_file",name).putString(key(role)+"_name",displayName).putString(key(role),"custom").commit())
                     throw new IllegalStateException("Could not save font");
                 if(old.matches("font_[0-9a-f-]+\\.ttf"))new File(c.getFilesDir(),old).delete();
                 Activity current=owner.get();
                 if(current!=null)current.runOnUiThread(()->{
-                    fontCache.remove(old);if(!current.isDestroyed()){refresh(current);Toast.makeText(current,"Font imported",Toast.LENGTH_SHORT).show();}
+                    fontCache.remove(old);if(!current.isDestroyed()&&!current.isFinishing()){refresh(current);Toast.makeText(current,"Font imported",Toast.LENGTH_SHORT).show();showSettings(current);}
                 });
             }catch(Throwable t){
                 if(destination!=null)destination.delete();
