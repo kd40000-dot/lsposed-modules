@@ -59,16 +59,16 @@ jobs:
           mkdir -p dist
           "$SDK/apksigner" sign --ks "$KS" --ks-type PKCS12 --ks-key-alias smartbook-phrase \
             --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
-            --out dist/SmartBookPhrase-alpha25.apk "$RUNNER_TEMP/smartbook-aligned.apk"
+            --out dist/SmartBookPhrase-alpha26.apk "$RUNNER_TEMP/smartbook-aligned.apk"
           unset KEYSTORE_PASSWORD
-          "$SDK/zipalign" -c -P 16 4 dist/SmartBookPhrase-alpha25.apk
-          CERTS=$("$SDK/apksigner" verify --verbose --print-certs dist/SmartBookPhrase-alpha25.apk)
+          "$SDK/zipalign" -c -P 16 4 dist/SmartBookPhrase-alpha26.apk
+          CERTS=$("$SDK/apksigner" verify --verbose --print-certs dist/SmartBookPhrase-alpha26.apk)
           printf '%s\n' "$CERTS"
           ACTUAL=$(printf '%s\n' "$CERTS" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
           [[ "${ACTUAL,,}" == "${EXPECTED_SHA256,,}" ]]
           echo "Verified permanent signing certificate."
       - uses: actions/upload-artifact@v4
         with:
-          name: SmartBookPhrase-alpha25-signed
-          path: smartbook-phrase-learning/dist/SmartBookPhrase-alpha25.apk
+          name: SmartBookPhrase-alpha26-signed
+          path: smartbook-phrase-learning/dist/SmartBookPhrase-alpha26.apk
           if-no-files-found: error
