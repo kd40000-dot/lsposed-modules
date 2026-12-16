@@ -6,14 +6,9 @@ import android.content.ContextWrapper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
-import android.widget.LinearLayout;
-import android.widget.FrameLayout;
-import android.view.Gravity;
-import android.widget.Switch;
 import android.widget.TextView;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Map;
 import java.util.WeakHashMap;
 import de.robv.android.xposed.XC_MethodHook;
@@ -26,27 +21,16 @@ import de.robv.android.xposed.XposedBridge;
  */
 final class SettingsPlacement {
     private static final String PKG="com.kursx.smartbook";
-    private static final String PREF_LABEL="Prefer saved dictionary definitions";
     private final Class<?> recycler;
     private final Map<View,Boolean> watched=new WeakHashMap<>();
     private final Map<View,WeakReference<Activity>> fontRows=new WeakHashMap<>();
-    private final Map<View,Boolean> inserted=new WeakHashMap<>();
     private final ThreadLocal<Boolean> nativeClick=new ThreadLocal<>();
     private final Map<View,Boolean> reported=new WeakHashMap<>();
-    private final Map<View,Pinned> pinned=new WeakHashMap<>();
-    private static final class Pinned {
-        final FrameLayout frame;
-        final View body;
-        final Switch toggle;
-        final int originalBottom;
-        final int addedHeight;
-        Pinned(FrameLayout frame,View body,Switch toggle,int originalBottom,int addedHeight){
-            this.frame=frame;this.body=body;this.toggle=toggle;this.originalBottom=originalBottom;this.addedHeight=addedHeight;
-        }
-    }
+    private final InlineBookPreference bookPreference;
 
     private SettingsPlacement(ClassLoader loader)throws Exception{
         recycler=Class.forName("androidx.recyclerview.widget.RecyclerView",false,loader);
+        bookPreference=new InlineBookPreference(recycler);
     }
     static void install(ClassLoader loader){
         ArrayList<XC_MethodHook.Unhook> hooks=new ArrayList<>();
@@ -92,7 +76,7 @@ final class SettingsPlacement {
                     }
                 }));
             }
-            XposedBridge.log("[SmartBookPhrase] Alpha 26 settings placement installed");
+            XposedBridge.log("[SmartBookPhrase] Alpha 27 settings placement installed");
         }catch(Throwable t){
             for(int i=hooks.size()-1;i>=0;i--)try{hooks.get(i).unhook();}catch(Throwable ignored){}
             log("Settings placement unavailable",t);
@@ -110,11 +94,9 @@ final class SettingsPlacement {
     }
     private void inspect(Activity a,View root){
         try{
-            if(isBook(root,a)){
-                addBookPreference(a,root);
-                return;
-            }
-            removePinned(root);
+            boolean book=isBook(root,a);
+            bookPreference.inspect(a,root,book);
+            if(book)return;
             if(isInterface(root,a)){
                 TextView font=find(root,"Font");
                 if(font==null)return;
@@ -134,7 +116,7 @@ final class SettingsPlacement {
         // specific settings to be simultaneously visible.
         boolean heading=find(root,"Book settings")!=null || title(a,"Book settings");
         if(!heading)return false;
-        return pinned.containsKey(root) || find(root,"Common settings")!=null
+        return find(root,"Common settings")!=null
             || find(root,"Online Translator")!=null || find(root,"Translation reading")!=null
             || find(root,"Pronunciation settings")!=null || find(root,"Paragraph pronunciation")!=null
             || find(root,"Hide paragraph translation buttons")!=null;
@@ -167,131 +149,6 @@ final class SettingsPlacement {
             current=p instanceof View?(View)p:null;
         }
         return null;
-    }
-    private boolean underRecycler(View v){
-        for(ViewParent p=v.getParent();p instanceof View;p=p.getParent())
-            if(recycler.isInstance(p))return true;
-        return false;
-    }
-    private void addBookPreference(Activity a,View root){
-        if(find(root,PREF_LABEL)!=null)return;
-        TextView anchor=find(root,"Online Translator");
-        if(anchor==null || underRecycler(anchor)){
-            addPinned(a,root,anchor);
-            return;
-        }
-        // Locate a vertical list containing a complete native setting row,
-        // not an inner label container. Use the Advanced settings heading
-        // and Translation reading as additional structural guards.
-        View child=anchor;
-        LinearLayout list=null;int index=-1;
-        for(int i=0;i<8;i++){
-            ViewParent parent=child.getParent();
-            if(!(parent instanceof ViewGroup))break;
-            if(parent instanceof LinearLayout){
-                LinearLayout candidate=(LinearLayout)parent;
-                if(candidate.getOrientation()==LinearLayout.VERTICAL
-                   && find(candidate,"Translation reading")!=null
-                   && find(child,"Translation reading")==null){
-                    list=candidate;index=list.indexOfChild(child)+1;break;
-                }
-            }
-            child=(View)parent;
-        }
-        if(list==null || index<1){
-            if(!reported.containsKey(root)){
-                reported.put(root,true);
-                XposedBridge.log("[SmartBookPhrase] Book settings recognized; safe vertical insertion unavailable");
-            }
-            addPinned(a,root,anchor);
-            return;
-        }
-        if(inserted.containsKey(list))return;
-        Switch toggle=makeToggle(a,anchor);
-        list.addView(toggle,index,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
-        inserted.put(list,true);
-        XposedBridge.log("[SmartBookPhrase] Book settings saved-definition switch inserted");
-    }
-    private Switch makeToggle(Activity a,TextView anchor){
-        Switch toggle=new Switch(anchor.getContext());
-        toggle.setText(PREF_LABEL);
-        toggle.setTextColor(anchor.getTextColors());
-        toggle.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,anchor.getTextSize());
-        toggle.setTypeface(anchor.getTypeface());
-        toggle.setChecked(SavedDefinitions.preferSaved(a));
-        toggle.setContentDescription(PREF_LABEL);
-        int px=Math.round(16*anchor.getResources().getDisplayMetrics().density);
-        toggle.setPadding(px,px,px,px);
-        toggle.setMinHeight(px*3);
-        toggle.setOnCheckedChangeListener((button,checked)->SavedDefinitions.setPreferSaved(a,checked));
-        return toggle;
-    }
-    // A RecyclerView or constrained settings layout cannot safely accept an
-    // arbitrary child. Reserve space at the bottom of the native content frame
-    // instead, without reparenting views, modifying adapters or obscuring rows.
-    private void addPinned(Activity a,View root,TextView anchor){
-        if(pinned.containsKey(root))return;
-        if(root!=a.getWindow().getDecorView())return;
-        View content=root.findViewById(android.R.id.content);
-        if(!(content instanceof FrameLayout))return;
-        FrameLayout frame=(FrameLayout)content;
-        if(frame.getChildCount()!=1){
-            reportStructure(root,"content child count="+frame.getChildCount());
-            return;
-        }
-        View body=frame.getChildAt(0);
-        if(!(body.getLayoutParams() instanceof FrameLayout.LayoutParams)){
-            reportStructure(root,"content layout params="+body.getLayoutParams().getClass().getName());
-            return;
-        }
-        FrameLayout.LayoutParams original=(FrameLayout.LayoutParams)body.getLayoutParams();
-        if(original.height!=ViewGroup.LayoutParams.MATCH_PARENT){
-            reportStructure(root,"content height="+original.height);
-            return;
-        }
-        if(anchor==null)anchor=find(root,"Translation reading");
-        if(anchor==null)anchor=find(root,"Paragraph pronunciation");
-        if(anchor==null)anchor=find(root,"Book settings");
-        if(anchor==null)return;
-        Switch toggle=makeToggle(a,anchor);
-        android.util.TypedValue bg=new android.util.TypedValue();
-        if(a.getTheme().resolveAttribute(android.R.attr.colorBackground,bg,true)){
-            if(bg.resourceId!=0)toggle.setBackgroundResource(bg.resourceId);
-            else if(bg.type>=android.util.TypedValue.TYPE_FIRST_COLOR_INT && bg.type<=android.util.TypedValue.TYPE_LAST_COLOR_INT)
-                toggle.setBackgroundColor(bg.data);
-        }
-        int height=Math.round(76*frame.getResources().getDisplayMetrics().density);
-        FrameLayout.LayoutParams bar=new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,height,Gravity.BOTTOM);
-        FrameLayout.LayoutParams reserved=new FrameLayout.LayoutParams(original);
-        reserved.bottomMargin+=height;
-        Pinned state=new Pinned(frame,body,toggle,original.bottomMargin,height);
-        pinned.put(root,state);
-        try{
-            body.setLayoutParams(reserved);
-            frame.addView(toggle,bar);
-            XposedBridge.log("[SmartBookPhrase] Book settings saved-definition switch inserted in reserved bottom row");
-        }catch(Throwable t){
-            pinned.remove(root);
-            body.setLayoutParams(original);
-            if(toggle.getParent()==frame)frame.removeView(toggle);
-            log("Book settings fallback insertion failed",t);
-        }
-    }
-    private void removePinned(View root){
-        Pinned state=pinned.remove(root);
-        if(state==null)return;
-        if(state.toggle.getParent()==state.frame)state.frame.removeView(state.toggle);
-        if(state.body.getParent()==state.frame && state.body.getLayoutParams() instanceof FrameLayout.LayoutParams){
-            FrameLayout.LayoutParams current=(FrameLayout.LayoutParams)state.body.getLayoutParams();
-            if(current.bottomMargin==state.originalBottom+state.addedHeight){
-                FrameLayout.LayoutParams restored=new FrameLayout.LayoutParams(current);
-                restored.bottomMargin=state.originalBottom;
-                state.body.setLayoutParams(restored);
-            }
-        }
-    }
-    private void reportStructure(View root,String reason){
-        XposedBridge.log("[SmartBookPhrase] Book settings fallback unavailable: "+reason);
     }
     private static Activity activity(Context c){
         for(int i=0;c!=null && i<24;i++){
