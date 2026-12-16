@@ -154,7 +154,7 @@ public final class PhraseModule implements IXposedHookLoadPackage {
             }));
             installAdapterHooks(loader, itemClass, selected, binderClass, learnedView, record,
                     languageClass, hooks);
-            log("Alpha 27 reader hooks installed (Smart Book 3.6 / 1804)");
+            log("Alpha 28 reader hooks installed (Smart Book 3.6 / 1804)");
             PhraseHighlights.install(loader);
             ReaderHyphenation.install(loader);
             // Alpha 19: native compounds already work. Do not install the generic
