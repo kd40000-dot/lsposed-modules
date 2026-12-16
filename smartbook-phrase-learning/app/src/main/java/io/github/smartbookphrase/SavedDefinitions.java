@@ -199,7 +199,6 @@ final class SavedDefinitions {
             XposedBridge.log("[SmartBookPhrase] Alpha 15 dictionary-first translation hooks installed");
             // Optional integrations are isolated: never remove the proven dictionary hooks if one fails.
             feature.installEarly(loader);
-            feature.installReaderPreference();
             feature.installTranslatorAudit(loader);
             feature.installNativeAccent();
             activeConstructionLookup=feature;
@@ -261,43 +260,19 @@ final class SavedDefinitions {
         return owner.getSharedPreferences(SETTINGS,Context.MODE_PRIVATE).getBoolean(PREFER,true);
     }
 
-    private void installReaderPreference(){
-        try{
-            Method menu=method(reader,"onCreateOptionsMenu",Menu.class);
-            if(menu.getReturnType()!=boolean.class)throw new IllegalStateException("Reader menu signature");
-            XposedBridge.hookMethod(menu,new XC_MethodHook(){
-                @Override protected void afterHookedMethod(MethodHookParam p){
-                    try{
-                        if(p.hasThrowable() || !Boolean.TRUE.equals(p.getResult()))return;
-                        Activity owner=(Activity)p.thisObject;
-                        Menu items=(Menu)p.args[0];
-                        if(items==null)return;
-                        MenuItem toggle=items.findItem(preferenceMenuId);
-                        if(toggle==null)toggle=items.add(Menu.NONE,preferenceMenuId,Menu.NONE,
-                            "Prefer saved dictionary definitions");
-                        toggle.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
-                        toggle.setCheckable(true).setChecked(preference(owner));
-                        toggle.setOnMenuItemClickListener(item->{
-                            try{
-                                boolean next=!preference(owner);
-                                owner.getSharedPreferences(SETTINGS,Context.MODE_PRIVATE).edit().putBoolean(PREFER,next).apply();
-                                invalidate();
-                                manualBypass.clear();
-                                manualTabs.clear();
-                                item.setChecked(next);
-                                // The reader's current panel can hold a synthetic early result.
-                                // Apply the setting to the next selection rather than mutating its adapter.
-                                Toast.makeText(owner,next?"Saved definitions enabled for next selection":
-                                    "Native translation enabled for next selection",Toast.LENGTH_SHORT).show();
-                                log("Dictionary-first preference: "+(next?"enabled":"disabled"));
-                            }catch(Throwable t){log("Dictionary-first preference update failed: "+t.getClass().getSimpleName());}
-                            return true;
-                        });
-                    }catch(Throwable t){log("Dictionary-first reader menu failed: "+t.getClass().getSimpleName());}
-                }
-            });
-            log("Dictionary-first reader preference installed");
-        }catch(Throwable t){log("Dictionary-first reader preference unavailable: "+t.getClass().getSimpleName());}
+    static boolean preferSaved(Context owner){
+        return owner.getSharedPreferences(SETTINGS,Context.MODE_PRIVATE).getBoolean(PREFER,true);
+    }
+
+    static void setPreferSaved(Context owner,boolean next){
+        owner.getSharedPreferences(SETTINGS,Context.MODE_PRIVATE).edit().putBoolean(PREFER,next).apply();
+        SavedDefinitions feature=activeConstructionLookup;
+        if(feature!=null){
+            feature.invalidate();
+            feature.manualBypass.clear();
+            feature.manualTabs.clear();
+        }
+        XposedBridge.log("[SmartBookPhrase] Dictionary-first preference: "+(next?"enabled":"disabled"));
     }
 
     private void installTranslatorAudit(ClassLoader l){
