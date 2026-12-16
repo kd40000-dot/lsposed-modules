@@ -154,7 +154,7 @@ public final class PhraseModule implements IXposedHookLoadPackage {
             }));
             installAdapterHooks(loader, itemClass, selected, binderClass, learnedView, record,
                     languageClass, hooks);
-            log("Alpha 23 reader hooks installed (Smart Book 3.6 / 1804)");
+            log("Alpha 24 reader hooks installed (Smart Book 3.6 / 1804)");
             PhraseHighlights.install(loader);
             ReaderHyphenation.install(loader);
             // Alpha 19: native compounds already work. Do not install the generic
@@ -162,6 +162,7 @@ public final class PhraseModule implements IXposedHookLoadPackage {
             SavedDefinitions.install(loader, lp.appInfo.sourceDir);
             ConstructionLearning.install(loader);
             NoesisExport.install(loader, lp.appInfo.sourceDir);
+            ReaderFonts.install(loader);
         } catch (Throwable t) {
             for (int i = hooks.size() - 1; i >= 0; i--) {
                 try { hooks.get(i).unhook(); } catch (Throwable ignored) {}
