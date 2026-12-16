@@ -96,7 +96,7 @@ final class InlineBookPreference {
                     @Override public void onViewAttachedToWindow(View v){}
                     @Override public void onViewDetachedFromWindow(View v){
                         v.removeOnAttachStateChangeListener(this);
-                        v.post(()->{if(!v.isAttachedToWindow())remove(host);});
+                        v.post(()->{if(!v.isAttachedToWindow())remove((ViewGroup)v);});
                     }
                 });
                 host.requestLayout();
