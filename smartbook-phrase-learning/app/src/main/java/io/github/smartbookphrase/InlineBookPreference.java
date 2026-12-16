@@ -62,8 +62,11 @@ final class InlineBookPreference {
                 while(anchor.getParent()!=list)anchor=(View)anchor.getParent();
                 View copy=makeRow(a,nativeRow,title,nativeSwitch,list);
                 if(copy==null)return;
-                list.addView(copy,list.indexOfChild(anchor),new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+                LinearLayout.LayoutParams params=anchor.getLayoutParams() instanceof LinearLayout.LayoutParams
+                    ?new LinearLayout.LayoutParams((LinearLayout.LayoutParams)anchor.getLayoutParams())
+                    :new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+                params.height=ViewGroup.LayoutParams.WRAP_CONTENT;params.weight=0;
+                list.addView(copy,list.indexOfChild(anchor),params);
                 direct.put(nativeRow,new WeakReference<>(copy));
                 once("Saved-definition row inserted before Online Translator in native vertical list");
                 return;
@@ -74,6 +77,7 @@ final class InlineBookPreference {
             ViewGroup host=findItemRoot(nativeRow);
             if(host==null)host=nativeRow;
             if(expanded.containsKey(host))return;
+            if(recycler.isInstance(host))return;
             if(host.getLayoutParams()==null || host.getLayoutParams().height!=ViewGroup.LayoutParams.WRAP_CONTENT){
                 once("Inline row unavailable: native item is not wrap-content ("+host.getClass().getName()+")");
                 return;
@@ -88,6 +92,13 @@ final class InlineBookPreference {
             expanded.put(host,e);
             try{
                 host.addView(slot,new ViewGroup.LayoutParams(0,0));
+                host.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+                    @Override public void onViewAttachedToWindow(View v){}
+                    @Override public void onViewDetachedFromWindow(View v){
+                        v.removeOnAttachStateChangeListener(this);
+                        v.post(()->{if(!v.isAttachedToWindow())remove(host);});
+                    }
+                });
                 host.requestLayout();
                 once("Saved-definition row integrated above Online Translator in scrolling item");
             }catch(Throwable failure){
@@ -286,7 +297,7 @@ final class InlineBookPreference {
                     finally{e.slot.explicit=false;}
                     e.height=e.slot.getMeasuredHeight();
                     XposedHelpers.callMethod(host,"setMeasuredDimension",host.getMeasuredWidthAndState(),
-                        host.getMeasuredHeight()+e.height);
+                        (host.getMeasuredHeight()+e.height) | (host.getMeasuredHeightAndState() & View.MEASURED_STATE_MASK));
                 }catch(Throwable t){once("Inline measure failed: "+t.getClass().getSimpleName());host.post(()->remove(host));}
             }
         });
@@ -302,7 +313,8 @@ final class InlineBookPreference {
             @Override protected void afterHookedMethod(MethodHookParam p){
                 ViewGroup host=(p.thisObject instanceof ViewGroup)?(ViewGroup)p.thisObject:null;
                 Expansion e=expanded.get(host);
-                if(e==null || p.hasThrowable())return;
+                if(e==null)return;
+                if(p.hasThrowable()){host.post(()->remove(host));return;}
                 try{
                     shift(host,e,e.height);e.offset=e.height;
                     e.slot.layout(0,0,host.getWidth(),e.height);
