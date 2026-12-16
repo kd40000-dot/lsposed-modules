@@ -66,7 +66,7 @@ final class SettingsPlacement {
                         View root=row.getRootView();
                         if(!f.isInterface(root,a) || find(row,"Font")==null)return;
                         try{
-                            ReaderFonts.openSettings(a,()->{
+                            ReaderFonts.openSettings(a,find(row,"Font"),()->{
                                 if(!row.isAttachedToWindow())return;
                                 f.nativeClick.set(true);
                                 try{row.performClick();}finally{f.nativeClick.remove();}
@@ -76,7 +76,7 @@ final class SettingsPlacement {
                     }
                 }));
             }
-            XposedBridge.log("[SmartBookPhrase] Alpha 27 settings placement installed");
+            XposedBridge.log("[SmartBookPhrase] Alpha 28 settings placement installed");
         }catch(Throwable t){
             for(int i=hooks.size()-1;i>=0;i--)try{hooks.get(i).unhook();}catch(Throwable ignored){}
             log("Settings placement unavailable",t);
