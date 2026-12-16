@@ -36,7 +36,7 @@ import de.robv.android.xposed.XposedBridge;
 /** Reader-only font roles, isolated from the native text, spans and learning state. */
 final class ReaderFonts {
     private static final String PREF="smartbook_phrase_fonts_v1";
-    private static final int MENU_ID=0x5a6f2401, REQUEST_BASE=0x5a24;
+    private static final int REQUEST_BASE=0x5a24;
     private static final long MAX_BYTES=64L*1024*1024;
     private static final String[] ROLES={"Book text","Dictionary headword","Translations and definitions","Reader interface"};
     private static final int BOOK=0, HEAD=1, BODY=2, UI=3;
@@ -49,6 +49,10 @@ final class ReaderFonts {
     private WeakReference<Activity> active=new WeakReference<>(null);
     private Typeface bookNative;
     private boolean applying;
+    private static ReaderFonts installed;
+    private final Map<Activity,Integer> pendingPickers=new WeakHashMap<>();
+    private final java.util.Set<Method> resultHooks=new java.util.HashSet<>();
+    private Runnable nativePicker;
     private static class Applied {
         final int role; final Typeface original, applied;
         Applied(int role,Typeface original,Typeface applied){this.role=role;this.original=original;this.applied=applied;}
@@ -74,15 +78,14 @@ final class ReaderFonts {
             Class<?>[] adapters={type(l,"v3c"),type(l,"xm"),type(l,"pl")};
             Method render=method(type(l,"cn8"),"null",String.class,boolean.class,int.class,Object.class);
             Method bindHeader=method(f.header,"transient",type(l,"o75"));
-            Method menu=method(f.reader,"onCreateOptionsMenu",Menu.class);
             Method opened=method(fragment,"onViewCreated",View.class,Bundle.class);
-            if(render.getReturnType()!=void.class || bindHeader.getReturnType()!=void.class || menu.getReturnType()!=boolean.class)
+            if(render.getReturnType()!=void.class || bindHeader.getReturnType()!=void.class)
                 throw new IllegalStateException("Font method signatures changed");
             hooks.add(XposedBridge.hookMethod(Activity.class.getDeclaredMethod("onResume"),new XC_MethodHook(){
                 @Override protected void afterHookedMethod(MethodHookParam p){
                     if(f.reader.isInstance(p.thisObject)){
                         Activity a=(Activity)p.thisObject; f.active=new WeakReference<>(a);
-                        f.applyChrome(a.getWindow().getDecorView(),a);
+                        f.refresh(a);
                     }else f.active=new WeakReference<>(null);
                 }
             }));
@@ -128,29 +131,9 @@ final class ReaderFonts {
                     Activity a=f.active.get();if(a!=null && !p.hasThrowable())f.applyChrome((View)p.args[0],a);
                 }
             }));
-            hooks.add(XposedBridge.hookMethod(menu,new XC_MethodHook(){
-                @Override protected void afterHookedMethod(MethodHookParam p){
-                    if(p.hasThrowable() || !Boolean.TRUE.equals(p.getResult()))return;
-                    Activity a=(Activity)p.thisObject;
-                    Menu items=(Menu)p.args[0];if(items==null)return;
-                    MenuItem item=items.findItem(MENU_ID);
-                    if(item==null)item=items.add(Menu.NONE,MENU_ID,Menu.NONE,"Separate fonts");
-                    item.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
-                    item.setOnMenuItemClickListener(i->{f.showSettings(a);return true;});
-                }
-            }));
-            // Hook the actual inherited or overridden activity-result implementation.
-            Method result=method(f.reader,"onActivityResult",int.class,int.class,Intent.class);
-            hooks.add(XposedBridge.hookMethod(result,new XC_MethodHook(){
-                @Override protected void beforeHookedMethod(MethodHookParam p){
-                    int role=(Integer)p.args[0]-REQUEST_BASE;
-                    if(!f.reader.isInstance(p.thisObject) || role<0 || role>=ROLES.length)return;
-                    p.setResult(null);
-                    if((Integer)p.args[1]==Activity.RESULT_OK && p.args[2] instanceof Intent)
-                        f.importFont((Activity)p.thisObject,role,(Intent)p.args[2]);
-                }
-            }));
-            XposedBridge.log("[SmartBookPhrase] Alpha 24 separate reader font hooks installed");
+            installed=f;
+            SettingsPlacement.install(l);
+            XposedBridge.log("[SmartBookPhrase] Alpha 25 separate reader font hooks installed");
         }catch(Throwable t){
             for(int i=hooks.size()-1;i>=0;i--)try{hooks.get(i).unhook();}catch(Throwable ignored){}
             log("Separate fonts unavailable",t);
@@ -231,13 +214,23 @@ final class ReaderFonts {
         }
     }
     private void refresh(Activity a){
-        for(Map.Entry<TextView,Applied> e:new ArrayList<>(visible.entrySet()))if(e.getKey()!=null)apply(e.getKey(),e.getValue().role);
+        if(active.get()!=a)return;
+        for(Map.Entry<TextView,Applied> e:new ArrayList<>(visible.entrySet()))
+            if(e.getKey()!=null && e.getKey().isAttachedToWindow())apply(e.getKey(),e.getValue().role);
         applyChrome(a.getWindow().getDecorView(),a);
+    }
+    static boolean available(){return installed!=null;}
+    static void openSettings(Activity a,Runnable nativeFontPicker){
+        ReaderFonts f=installed;
+        if(f==null){nativeFontPicker.run();return;}
+        f.nativePicker=nativeFontPicker;
+        f.showSettings(a);
     }
     private void showSettings(Activity a){
         String[] rows=new String[ROLES.length];
         for(int i=0;i<rows.length;i++)rows[i]=ROLES[i]+": "+label(choice(a,i));
         new AlertDialog.Builder(a).setTitle("Separate fonts").setItems(rows,(d,i)->showRole(a,i))
+            .setNeutralButton("Original font picker",(d,i)->{Runnable action=nativePicker;nativePicker=null;if(action!=null)action.run();})
             .setNegativeButton("Close",null).show();
     }
     private void showRole(Activity a,int role){
@@ -251,12 +244,31 @@ final class ReaderFonts {
             if("custom".equals(modes[i])){
                 try{
                     Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
-                    a.startActivityForResult(intent,REQUEST_BASE+role);
+                    ensureResultHook(a);
+                    pendingPickers.put(a,role);
+                    try{a.startActivityForResult(intent,REQUEST_BASE+role);}
+                    catch(Throwable t){pendingPickers.remove(a);throw t;}
                 }catch(Throwable t){Toast.makeText(a,"Font picker unavailable",Toast.LENGTH_SHORT).show();}
             }else{
                 prefs(a).edit().putString(key(role),modes[i]).apply();refresh(a);showSettings(a);
             }
         }).setNegativeButton("Back",(d,i)->showSettings(a)).show();
+    }
+    private void ensureResultHook(Activity a)throws Exception{
+        Method result=method(a.getClass(),"onActivityResult",int.class,int.class,Intent.class);
+        if(resultHooks.contains(result))return;
+        XposedBridge.hookMethod(result,new XC_MethodHook(){
+            @Override protected void beforeHookedMethod(MethodHookParam p){
+                Activity owner=(Activity)p.thisObject;
+                Integer role=pendingPickers.get(owner);
+                if(role==null || (Integer)p.args[0]!=REQUEST_BASE+role)return;
+                pendingPickers.remove(owner);
+                p.setResult(null);
+                if((Integer)p.args[1]==Activity.RESULT_OK && p.args[2] instanceof Intent)
+                    importFont(owner,role,(Intent)p.args[2]);
+            }
+        });
+        resultHooks.add(result);
     }
     private void importFont(Activity a,int role,Intent result){
         if(result.getData()==null)return;
